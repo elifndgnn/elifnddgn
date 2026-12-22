@@ -1,5 +1,2 @@
-streamlit
-pandas
-numpy
-plotly
+
 streamlit run maintenance_tracker.py
