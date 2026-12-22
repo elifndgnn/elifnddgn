@@ -9,6 +9,7 @@ from datetime import date, timedelta
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
 # Device: (OEM interval [days], workload [man-hours])
 DEVICES = {
@@ -112,6 +113,16 @@ def with_play(figures):
 
 
 st.set_page_config(page_title="Maintenance Tracking System", layout="wide")
+# Stop the browser from auto-translating the page (a common cause of removeChild errors)
+components.html(
+    """<script>
+    const doc = window.parent.document;
+    doc.documentElement.lang = "en";
+    doc.documentElement.setAttribute("translate", "no");
+    doc.body.classList.add("notranslate");
+    </script>""",
+    height=0,
+)
 st.markdown(
     """<style>
     .stApp, header[data-testid="stHeader"] {background:#0b1528; color:#e6f1ff;}
