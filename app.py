@@ -1,4 +1,5 @@
 import math
+import time
 from datetime import date, timedelta
 
 import pandas as pd
@@ -17,6 +18,7 @@ DEVICES = {
 COLORS = {"Completed": "#38bdf8", "Overdue": "#f87171", "Planned": "#4ade80"}
 MIN_CYCLE = 7
 HORIZON = 730
+FRAMES = 25
 
 
 def reliability(hours, eta, beta):
@@ -63,10 +65,10 @@ def style(fig, height):
     return fig
 
 
-def line_figure(full, target, today):
+def line_figure(part, full, target, today):
     fig = go.Figure()
-    past = full[full["Date"] <= today]
-    future = full[full["Date"] >= today]
+    past = part[part["Date"] <= today]
+    future = part[part["Date"] >= today]
     for df, name, color, dash in (
         (past, "Past", "#38bdf8", "solid"),
         (future, "Projected", "#4ade80", "dash"),
@@ -75,6 +77,12 @@ def line_figure(full, target, today):
             x=df["Date"], y=df["CR"], name=name, mode="lines",
             line=dict(color=color, dash=dash, width=2),
         )
+    tip = part.iloc[-1]
+    fig.add_scatter(
+        x=[tip["Date"]], y=[tip["CR"]], mode="markers+text",
+        text=[f"{tip['CR']:.1f}%"], textposition="top center",
+        marker=dict(size=10, color="#fbbf24"), showlegend=False,
+    )
     fig.add_hline(y=target, line_dash="dot", line_color="#fbbf24")
     fig.add_vline(x=str(today), line_dash="dot", line_color="#f87171")
     fig.update_xaxes(range=[full["Date"].iloc[0], full["Date"].iloc[-1]], gridcolor="#1e3a5f")
@@ -121,14 +129,27 @@ st.markdown(
     }
     div[data-testid="stMetric"] {
         background-color: #152b4f !important;
-        border: 1px solid #234b82 !important;
-        border-radius: 8px;
-        padding: .6rem .8rem;
+        border: 1px solid #2a558c !important;
+        border-radius: 10px;
+        padding: 0.7rem 0.9rem;
     }
     div[data-testid="stMetricLabel"] p,
-    div[data-testid="stMetricValue"] div,
-    div[data-testid="stMetricDelta"] div {
+    div[data-testid="stMetricLabel"] div {
+        color: #a8c7fa !important;
+        font-weight: 600 !important;
+        opacity: 1 !important;
+    }
+    div[data-testid="stMetricValue"] div {
+        color: #ffffff !important;
+    }
+    div[data-testid="stMetricDelta"] {
+        background-color: #1e3a5f !important;
+        padding: 2px 8px !important;
+        border-radius: 6px !important;
+    }
+    div[data-testid="stMetricDelta"] * {
         color: #e6f1ff !important;
+        fill: #e6f1ff !important;
     }
     [data-testid="stSelectbox"] div[data-baseweb="select"] span,
     [data-testid="stSelectbox"] div[data-baseweb="select"] div,
@@ -210,10 +231,9 @@ with right:
 
     sim = simulate(events, daily, eta, beta, today) if eta else None
     st.subheader("Reliability simulation")
-    if sim is not None:
-        st.plotly_chart(line_figure(sim, target, today), use_container_width=True)
-    else:
-        st.info("Reliability cannot be estimated without failure records. The plan follows the OEM calendar.")
+    line_slot = st.empty()
+    if sim is None:
+        line_slot.info("Reliability cannot be estimated without failure records. The plan follows the OEM calendar.")
 
     st.subheader("Quarterly technician workload")
     st.plotly_chart(bar_figure(events), use_container_width=True)
@@ -228,3 +248,9 @@ with right:
         "maintenance_schedule.csv",
         "text/csv",
     )
+
+if sim is not None:
+    step = max(1, len(sim) // FRAMES)
+    for i in range(step, len(sim) + step, step):
+        line_slot.plotly_chart(line_figure(sim.iloc[:i], sim, target, today), use_container_width=True)
+        time.sleep(0.04)
