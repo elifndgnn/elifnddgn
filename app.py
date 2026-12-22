@@ -1,5 +1,4 @@
 import math
-import time
 from datetime import date, timedelta
 
 import pandas as pd
@@ -253,11 +252,15 @@ with right:
     )
 
 if sim is not None:
+    fig = line_figure(sim, sim, target, today)
     step = max(1, len(sim) // FRAMES)
-    for idx, i in enumerate(range(step, len(sim) + step, step)):
-        line_slot.plotly_chart(
-            line_figure(sim.iloc[:i], sim, target, today),
-            use_container_width=True,
-            key=f"line_frame_{idx}",
-        )
-        time.sleep(0.04)
+    fig.frames = [
+        go.Frame(data=line_figure(sim.iloc[:i], sim, target, today).data)
+        for i in [*range(step, len(sim), step), len(sim)]
+    ]
+    fig.update_layout(updatemenus=[dict(
+        type="buttons", x=0, y=1.02, xanchor="left", yanchor="bottom",
+        buttons=[dict(label="▶ Play", method="animate",
+                      args=[None, {"frame": {"duration": 60, "redraw": True},
+                                   "transition": {"duration": 0}}])])])
+    line_slot.plotly_chart(fig, use_container_width=True)
