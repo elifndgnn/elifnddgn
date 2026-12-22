@@ -3,6 +3,19 @@ import streamlit.components.v1 as components
 
 st.set_page_config(page_title="Maintenance Tracker", layout="wide")
 
+components.html(
+    """<script>
+    const doc = window.parent.document;
+    doc.documentElement.lang = "en";
+    doc.documentElement.setAttribute("translate", "no");
+    doc.body.classList.add("notranslate");
+    </script>""",
+    height=0,
+)import streamlit as st
+import streamlit.components.v1 as components
+
+st.set_page_config(page_title="Maintenance Tracker", layout="wide")
+
 PAGE = r'''<!doctype html>
 <html lang="en" translate="no">
 <head>
