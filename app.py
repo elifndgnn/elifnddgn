@@ -4,7 +4,6 @@ Install: pip install "streamlit>=1.50" plotly pandas
 Run: streamlit run maintenance_tracker.py
 """
 import math
-import time
 from datetime import date, timedelta
 
 import pandas as pd
@@ -99,6 +98,19 @@ def bar_figure(load, progress):
     return style(fig, 240)
 
 
+def with_play(figures):
+    """Show the final figure and add a Play button for the animation."""
+    fig = figures[-1]
+    fig.frames = [go.Frame(data=f.data) for f in figures]
+    play = dict(label="▶ Play", method="animate",
+                args=[None, {"frame": {"duration": 60, "redraw": True},
+                             "transition": {"duration": 0}, "fromcurrent": False}])
+    fig.update_layout(updatemenus=[dict(
+        type="buttons", buttons=[play], x=0, y=1.02, xanchor="left", yanchor="bottom",
+        bgcolor="#152b4f", font=dict(color="#e6f1ff"))])
+    return fig
+
+
 st.set_page_config(page_title="Maintenance Tracking System", layout="wide")
 st.markdown(
     """<style>
@@ -125,8 +137,6 @@ with left:
     beta = st.number_input(
         "Weibull β", 0.5, 5.0, 1.0, 0.1,
         help="1: constant failure rate. Above 1: wear-out. Estimate from failure data.")
-    replay = st.button("Replay simulation", type="primary", width="stretch")
-
 if None in (device, last, daily, total, failures):
     right.info("Fill in all fields on the left to run the simulation.")
     st.stop()
@@ -178,16 +188,11 @@ with right:
     st.download_button("Download schedule as CSV", table.to_csv(index=False).encode("utf-8-sig"),
                        "maintenance_schedule.csv", "text/csv")
 
-# Plays automatically when inputs change; the button replays it
-signature = (device, last, daily, total, failures, target, beta)
-animate = replay or st.session_state.get("signature") != signature
-st.session_state["signature"] = signature
-
-for frame in range(1 if animate else FRAMES, FRAMES + 1):
-    if sim is not None:
-        count = max(1, round(len(sim) * frame / FRAMES))
-        line_slot.plotly_chart(line_figure(sim.iloc[:count], sim, target, today),
-                               width="stretch")
-    bar_slot.plotly_chart(bar_figure(events, frame / FRAMES), width="stretch")
-    if animate:
-        time.sleep(0.05)
+# The animation runs inside the browser, so each chart is drawn only once
+if sim is not None:
+    counts = [max(1, round(len(sim) * f / FRAMES)) for f in range(1, FRAMES + 1)]
+    figures = [line_figure(sim.iloc[:c], sim, target, today) for c in counts]
+    line_slot.plotly_chart(with_play(figures), width="stretch")
+bar_slot.plotly_chart(
+    with_play([bar_figure(events, f / FRAMES) for f in range(1, FRAMES + 1)]),
+    width="stretch")
