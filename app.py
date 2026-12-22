@@ -213,10 +213,11 @@ if None in (device, last, daily, total, failures):
     st.stop()
 
 interval, man_hours = DEVICES[device]
-cycle, rule, eta, mtbf, advice = interval, "OEM calendar", None, None, None
+cycle, rule, eta, mtbf, fr_n, advice = interval, "OEM calendar", None, None, None, None
 predictive = None
 
 if failures > 0:
+    fr_n = failures / total
     mtbf = total / failures
     eta = mtbf / math.gamma(1 + 1 / beta)
     limit_hours = eta * (-math.log(target / 100)) ** (1 / beta)
@@ -240,9 +241,14 @@ with left:
     a, b = st.columns(2)
     with a:
         metric_card("MTBF (hours)", f"{mtbf:,.0f}" if mtbf else "Insufficient data")
+        metric_card("Failure Rate (FRn)", f"{fr_n:.6f} /hr" if fr_n is not None else "0.000000 /hr")
         metric_card("Maintenance interval", f"{cycle} days", rule, "#a8c7fa")
     with b:
-        metric_card("30-day reliability", f"{100 * reliability(30 * daily, eta, beta):.1f}%" if eta else "Insufficient data")
+        metric_card(
+            "Component Reliability (30-Day CR)",
+            f"{100 * reliability(30 * daily, eta, beta):.1f}%" if eta else "Insufficient data",
+        )
+        metric_card("Required Workload", f"{man_hours} Man-Hours")
         rem_color = "#f87171" if remaining < 0 else "#4ade80"
         metric_card("Next maintenance", next_date.strftime("%d.%m.%Y"), f"{remaining} days", rem_color)
 
@@ -258,7 +264,7 @@ with right:
         )
 
     sim = simulate(events, daily, eta, beta, today) if eta else None
-    st.markdown("#### Reliability simulation")
+    st.markdown("#### Component Reliability (CR) simulation")
     if sim is not None:
         components.html(animated_line_html(sim, target, today), height=220)
     else:
