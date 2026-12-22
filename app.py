@@ -108,20 +108,17 @@ def bar_figure(load):
 
 def metric_card(label, value, sub=None, sub_color="#a8c7fa"):
     sub_html = (
-        f'<div style="display:inline-block;margin-top:4px;padding:2px 7px;'
-        f'border-radius:5px;background:#1e3a5f;color:{sub_color};'
-        f'font-size:0.75rem;font-weight:600;">{sub}</div>'
+        f'<div style="display:inline-block;margin-top:4px;padding:2px 7px;border-radius:5px;background:#1e3a5f;color:{sub_color};font-size:0.75rem;font-weight:600;">{sub}</div>'
         if sub else ""
     )
-    st.markdown(
-        f"""<div style="background:#152b4f;border:1px solid #2a558c;
-        border-radius:8px;padding:10px 12px;margin-bottom:8px;">
-            <div style="color:#a8c7fa;font-size:0.8rem;font-weight:600;">{label}</div>
-            <div style="color:#ffffff;font-size:1.35rem;font-weight:700;margin-top:2px;">{value}</div>
-            {sub_html}
-        </div>""",
-        unsafe_allow_html=True,
+    html = (
+        f'<div style="background:#152b4f;border:1px solid #2a558c;border-radius:8px;padding:10px 12px;margin-bottom:8px;">'
+        f'<div style="color:#a8c7fa;font-size:0.8rem;font-weight:600;">{label}</div>'
+        f'<div style="color:#ffffff;font-size:1.35rem;font-weight:700;margin-top:2px;">{value}</div>'
+        f'{sub_html}'
+        f'</div>'
     )
+    st.markdown(html, unsafe_allow_html=True)
 
 
 st.set_page_config(page_title="Imaging Devices Maintenance Tracking System", layout="wide")
@@ -242,7 +239,7 @@ with right:
         line_slot.info("Reliability cannot be estimated without failure records. The plan follows the OEM calendar.")
 
     st.markdown("#### Quarterly technician workload")
-    st.plotly_chart(bar_figure(events), use_container_width=True)
+    st.plotly_chart(bar_figure(events), use_container_width=True, key="bar_chart")
 
     st.markdown("#### Maintenance schedule")
     table = events[["Date", "Status", "Hours"]].copy()
@@ -257,8 +254,10 @@ with right:
 
 if sim is not None:
     step = max(1, len(sim) // FRAMES)
-    for i in range(step, len(sim) + step, step):
-        line_slot.plotly_chart(line_figure(sim.iloc[:i], sim, target, today), use_container_width=True)
-        time.sleep(0.04)
-        line_slot.plotly_chart(line_figure(sim.iloc[:i], sim, target, today), use_container_width=True)
+    for idx, i in enumerate(range(step, len(sim) + step, step)):
+        line_slot.plotly_chart(
+            line_figure(sim.iloc[:i], sim, target, today),
+            use_container_width=True,
+            key=f"line_frame_{idx}",
+        )
         time.sleep(0.04)
