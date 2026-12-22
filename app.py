@@ -1,69 +1,16 @@
-from datetime import datetime, timedelta
+from datetime import date, timedelta
 import math
+import time
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 st.set_page_config(
-    page_title="MedCare — Maintenance Decision Support",
+    page_title="MedCare — 4-Year Maintenance Simulation & Active Dashboard",
     page_icon="🏥",
     layout="wide",
-    initial_sidebar_state="collapsed",
-)
-
-st.markdown(
-    """
-    <style>
-        .stApp {
-            background-color: #f4f7fb;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-        }
-        .medcare-header {
-            background: linear-gradient(135deg, #0b3c5d 0%, #1d6fa5 100%);
-            color: white;
-            padding: 2rem 2.5rem;
-            border-radius: 16px;
-            margin-bottom: 1.5rem;
-            box-shadow: 0 8px 20px rgba(11, 60, 93, 0.15);
-        }
-        .medcare-header h1 {
-            margin: 0;
-            font-size: 2.1rem;
-            font-weight: 700;
-            letter-spacing: -0.5px;
-        }
-        .medcare-header p {
-            margin: 0.4rem 0 0 0;
-            opacity: 0.9;
-            font-size: 1rem;
-        }
-        .card {
-            background: white;
-            padding: 1.5rem;
-            border-radius: 14px;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-            border: 1px solid #e6edf5;
-            margin-bottom: 1rem;
-        }
-        .badge-overdue {
-            background-color: #fde8e8; color: #b91c1c;
-            padding: 1rem 1.2rem; border-radius: 12px;
-            border-left: 6px solid #dc2626; font-weight: 600;
-            font-size: 1.05rem; margin-bottom: 1rem;
-        }
-        .badge-critical {
-            background-color: #fef3c7; color: #92400e;
-            padding: 1rem 1.2rem; border-radius: 12px;
-            border-left: 6px solid #f59e0b; font-weight: 600;
-            font-size: 1.05rem; margin-bottom: 1rem;
-        }
-        .badge-normal {
-            background-color: #dcfce7; color: #166534;
-            padding: 1rem 1.2rem; border-radius: 12px;
-            border-left: 6px solid #16a34a; font-weight: 600;
-            font-size: 1.05rem; margin-bottom: 1rem;
-        }
-    </style>
-    """,
-    unsafe_allow_html=True,
 )
 
 device_database = {
@@ -75,161 +22,198 @@ device_database = {
     "GE OEC Elite (C-Arm)": {"interval": 180, "man_hours": 4},
 }
 
-if "logged_in" not in st.session_state:
-  st.session_state.logged_in = False
+st.title("🏥 MedCare — 4-Year Maintenance Simulation & Decision Support")
+st.caption(
+    "Past 2 years (2024–2026) and next 2 years (2026–2028) maintenance simulation and active reliability charts"
+)
+st.markdown("---")
 
-if not st.session_state.logged_in:
-  _, center, _ = st.columns([1, 2, 1])
-  with center:
-    st.markdown(
-        """
-            <div class="medcare-header" style="text-align:center; margin-top: 4rem;">
-                <h1>🏥 MedCare</h1>
-                <p>Medical Imaging Maintenance Decision Support System</p>
-            </div>
-            """,
-        unsafe_allow_html=True,
+with st.sidebar:
+    st.header("1. Device & Input Parameters")
+    selected_device = st.selectbox(
+        "Select Device:",
+        options=list(device_database.keys()),
+        index=0,
     )
-    with st.container():
-      st.markdown(
-          "<div class='card' style='text-align:center;'>"
-          "<h3>Biomedical Engineering Portal</h3>"
-          "<p style='color:#5c6b7a;'>Track preventive OEM intervals, MTBF,"
-          " failure rates (FRn), 30-day component reliability (CR), and"
-          " technician workload.</p>"
-          "</div>",
-          unsafe_allow_html=True,
-      )
-      if st.button(
-          "Enter Dashboard →", type="primary", use_container_width=True
-      ):
-        st.session_state.logged_in = True
-        st.rerun()
-  st.stop()
+    info = device_database[selected_device]
+    st.info(
+        f"**OEM Maintenance Interval:** {info['interval']} Days\n\n"
+        f"**Technician Workload:** {info['man_hours']} Man-Hours"
+    )
 
-st.markdown(
-    """
-    <div class="medcare-header">
-        <h1>🏥 MedCare — Maintenance Decision Support</h1>
-        <p>Dual-condition scheduling combining OEM preventive intervals with reliability-based predictive metrics</p>
-    </div>
-    """,
-    unsafe_allow_html=True,
+    today = date(2026, 12, 22)
+    last_maint_date = st.date_input(
+        "Last Maintenance Date:",
+        value=date(2026, 7, 15),
+        format="DD.MM.YYYY",
+    )
+    daily_hours = st.number_input(
+        "Daily Operating Hours:", min_value=0.5, max_value=24.0, value=12.0, step=0.5
+    )
+    total_hours = st.number_input(
+        "Total Operating Hours:", min_value=100.0, value=14500.0, step=100.0
+    )
+    num_failures = st.number_input(
+        "Number of Failures to Date:", min_value=1, value=3, step=1
+    )
+
+    st.markdown("---")
+    st.header("2. Simulation Controls")
+    run_live = st.button("▶️ Run Live Simulation (4 Years)", type="primary", use_container_width=True)
+
+mtbf = total_hours / num_failures
+fr_n = num_failures / total_hours
+calendar_days = info["interval"]
+predictive_days = (0.85 * mtbf) / daily_hours
+effective_cycle_days = max(15, round(min(calendar_days, predictive_days)))
+next_maint_date = last_maint_date + timedelta(days=effective_cycle_days)
+remaining_days = (next_maint_date - today).days
+cr_30 = math.exp(-fr_n * (daily_hours * 30)) * 100
+
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("MTBF (Hours)", f"{mtbf:,.0f} hrs")
+c2.metric("Failure Rate (FRn)", f"{fr_n:.6f} /hr")
+c3.metric("30-Day Reliability (CR)", f"{cr_30:.2f}%")
+c4.metric(
+    "Next Maintenance",
+    next_maint_date.strftime("%d.%m.%Y"),
+    f"{abs(remaining_days)} days {'remaining' if remaining_days >= 0 else 'overdue'}",
 )
 
-left_col, right_col = st.columns([1, 1.3], gap="large")
+start_date = today - timedelta(days=730)
+end_date = today + timedelta(days=730)
 
-with left_col:
-  st.markdown("### 1. Device & Operational Inputs")
-  selected_device = st.selectbox(
-      "Select Medical Imaging Device:", options=list(device_database.keys())
-  )
-  device = device_database[selected_device]
+rng = np.random.default_rng(abs(hash(selected_device)) % (2**32))
 
-  st.info(
-      f"**OEM Maintenance Interval:** {device['interval']} Days\n\n"
-      f"**Required Technician Workload:** {device['man_hours']} Man-Hours"
-  )
+dates = pd.date_range(start=start_date, end=end_date, freq="7D")
+records = []
+maint_events = []
 
-  last_maint_date = st.date_input(
-      "Last Maintenance Date:",
-      value=datetime(2026, 7, 15).date(),
-      format="DD.MM.YYYY",
-  )
-  daily_hours = st.number_input(
-      "Daily Operating Hours:", min_value=0.1, value=12.0, step=0.5
-  )
-  total_hours = st.number_input(
-      "Total Operating Hours:", min_value=1.0, value=14500.0, step=100.0
-  )
-  num_failures = st.number_input(
-      "Number of Failures:", min_value=0, value=3, step=1
-  )
+curr_maint = last_maint_date
+while curr_maint >= start_date:
+    maint_events.append({
+        "Date": curr_maint,
+        "Type": "Past Maintenance (Completed)" if curr_maint <= today else "Scheduled Maintenance (Future)",
+        "Man_Hours": info["man_hours"],
+        "Trigger_Rule": "MTBF Triggered" if predictive_days < calendar_days else "OEM Calendar",
+    })
+    curr_maint -= timedelta(days=effective_cycle_days)
 
-  if st.button("← Back to Portal", use_container_width=True):
-    st.session_state.logged_in = False
-    st.rerun()
+curr_maint = last_maint_date + timedelta(days=effective_cycle_days)
+while curr_maint <= end_date:
+    maint_events.append({
+        "Date": curr_maint,
+        "Type": "Past Maintenance (Completed)" if curr_maint <= today else "Scheduled Maintenance (Future)",
+        "Man_Hours": info["man_hours"],
+        "Trigger_Rule": "MTBF Triggered" if predictive_days < calendar_days else "OEM Calendar",
+    })
+    curr_maint += timedelta(days=effective_cycle_days)
 
-today = datetime.now().date()
-calendar_days = device["interval"]
+maint_df = pd.DataFrame(maint_events).sort_values("Date").reset_index(drop=True)
+maint_dates_sorted = sorted(maint_df["Date"].tolist())
 
-if num_failures > 0:
-  mtbf = total_hours / num_failures
-  fr_n = num_failures / total_hours
-  predictive_days = (0.85 * mtbf) / daily_hours
-  selected_days = min(calendar_days, predictive_days)
-  cr = math.exp(-fr_n * (daily_hours * 30)) * 100
-  mtbf_display = f"{mtbf:,.2f} hrs"
-  fr_display = f"{fr_n:.6f} /hr"
-  cr_display = f"{cr:.2f}%"
-  trigger = (
-      "Predictive (MTBF)"
-      if predictive_days < calendar_days
-      else "OEM Calendar Interval"
-  )
+cum_hours_since_maint = 0.0
+last_m = start_date
+for d_ts in dates:
+    d = d_ts.date()
+    passed = [m for m in maint_dates_sorted if last_m < m <= d]
+    if passed:
+        last_m = passed[-1]
+        cum_hours_since_maint = 0.0
+    else:
+        cum_hours_since_maint += daily_hours * 7 * rng.uniform(0.92, 1.08)
+
+    cr_val = math.exp(-fr_n * cum_hours_since_maint) * 100
+    records.append({
+        "Date": d,
+        "Period": "Past 2 Years (Actual)" if d <= today else "Next 2 Years (Simulation)",
+        "CR_Percent": round(cr_val, 2),
+        "Cycle_Hours": round(cum_hours_since_maint, 1),
+    })
+
+sim_df = pd.DataFrame(records)
+
+st.markdown("### 📊 4-Year Active Reliability (CR%) & Maintenance Simulation (2024 – 2028)")
+chart_placeholder = st.empty()
+
+def build_reliability_figure(df_plot):
+    fig = go.Figure()
+    past_df = df_plot[df_plot["Period"] == "Past 2 Years (Actual)"]
+    future_df = df_plot[df_plot["Period"] == "Next 2 Years (Simulation)"]
+
+    fig.add_trace(go.Scatter(
+        x=past_df["Date"], y=past_df["CR_Percent"],
+        mode="lines", name="Past 2 Years (CR %)",
+        line=dict(color="#1d6fa5", width=2.5),
+    ))
+    fig.add_trace(go.Scatter(
+        x=future_df["Date"], y=future_df["CR_Percent"],
+        mode="lines", name="Next 2 Years Simulation (CR %)",
+        line=dict(color="#16a34a", width=2.5, dash="dash"),
+    ))
+    fig.add_vline(
+        x=str(today), line_width=2, line_dash="dot", line_color="#dc2626"
+    )
+    fig.add_annotation(
+        x=str(today), y=102, text="TODAY (22.12.2026)",
+        showarrow=False, font=dict(color="#dc2626", size=11)
+    )
+    fig.add_trace(go.Scatter(
+        x=maint_df["Date"],
+        y=[100] * len(maint_df),
+        mode="markers",
+        name="Maintenance Trigger (Reset)",
+        marker=dict(color="#f59e0b", size=9, symbol="diamond"),
+    ))
+
+    fig.update_layout(
+        xaxis_title="Date (Past 2 Years — Next 2 Years)",
+        yaxis_title="Component Reliability CR (%)",
+        yaxis=dict(range=[50, 105]),
+        hovermode="x unified",
+        height=400,
+        margin=dict(l=20, r=20, t=30, b=20),
+    )
+    return fig
+
+if run_live:
+    step = max(1, len(sim_df) // 35)
+    for i in range(step, len(sim_df) + step, step):
+        chart_placeholder.plotly_chart(
+            build_reliability_figure(sim_df.iloc[:i]), use_container_width=True
+        )
+        time.sleep(0.06)
 else:
-  selected_days = calendar_days
-  predictive_days = float("inf")
-  mtbf_display = "∞ (0 Failures)"
-  fr_display = "0.000000 /hr"
-  cr_display = "100.00%"
-  trigger = "OEM Calendar Interval"
+    chart_placeholder.plotly_chart(build_reliability_figure(sim_df), use_container_width=True)
 
-next_maint_date = last_maint_date + timedelta(days=round(selected_days))
-remaining_days = (next_maint_date - today).days
+col_left, col_right = st.columns(2)
 
-with right_col:
-  st.markdown("### 2. Analysis & Early Warning Results")
-
-  if remaining_days < 0:
-    st.markdown(
-        "<div class='badge-overdue'>🚨 STATUS: OVERDUE — Scheduled maintenance"
-        f" is {abs(remaining_days)} days overdue!</div>",
-        unsafe_allow_html=True,
+with col_left:
+    st.markdown("### 🛠️ Quarterly Technician Workload (Man-Hours)")
+    maint_df["Quarter"] = pd.to_datetime(maint_df["Date"]).dt.to_period("Q").astype(str)
+    workload_q = maint_df.groupby(["Quarter", "Type"], as_index=False)["Man_Hours"].sum()
+    fig_bar = px.bar(
+        workload_q,
+        x="Quarter",
+        y="Man_Hours",
+        color="Type",
+        color_discrete_map={
+            "Past Maintenance (Completed)": "#1d6fa5",
+            "Scheduled Maintenance (Future)": "#16a34a",
+        },
+        labels={"Man_Hours": "Total Man-Hours"},
+        height=320,
     )
-  elif remaining_days <= 15:
-    st.markdown(
-        "<div class='badge-critical'>⚠️ STATUS: CRITICAL — Only"
-        f" {remaining_days} days remaining until maintenance.</div>",
-        unsafe_allow_html=True,
-    )
-  else:
-    st.markdown(
-        f"<div class='badge-normal'>✅ STATUS: NORMAL — {remaining_days} days"
-        " remaining until scheduled maintenance.</div>",
-        unsafe_allow_html=True,
-    )
+    fig_bar.update_layout(margin=dict(l=10, r=10, t=20, b=10))
+    st.plotly_chart(fig_bar, use_container_width=True)
 
-  c1, c2, c3 = st.columns(3)
-  c1.metric("Next Maintenance", next_maint_date.strftime("%d.%m.%Y"))
-  c2.metric("Required Workload", f"{device['man_hours']} Man-Hours")
-  c3.metric("OEM Interval", f"{device['interval']} Days")
-
-  c4, c5, c6 = st.columns(3)
-  c4.metric("MTBF", mtbf_display)
-  c5.metric("Failure Rate (FRn)", fr_display)
-  c6.metric("30-Day Reliability (CR)", cr_display)
-
-  with st.expander(
-      "📋 Registered Equipment Reference Database (6 Devices)", expanded=False
-  ):
-    st.table([
-        {
-            "Device (Brand & Model)": name,
-            "Interval (Days)": info["interval"],
-            "Workload (Man-Hours)": info["man_hours"],
-        }
-        for name, info in device_database.items()
-    ])
-
-  with st.expander("🔍 Technical Calculation Summary", expanded=True):
-    st.write(f"- **Triggering Rule:** {trigger}")
-    st.write(
-        f"- **Comparison:** Calendar ({calendar_days} days) vs. Heuristic"
-        " Predictive"
-        f" ({'∞' if num_failures == 0 else f'{predictive_days:.1f} days'})"
-    )
-    st.write(
-        "- *Note: The 0.85 × MTBF threshold is a heuristic prototype"
-        " assumption.*"
+with col_right:
+    st.markdown("### 📅 4-Year Maintenance Records & Projection Table")
+    st.dataframe(
+        maint_df[["Date", "Type", "Man_Hours", "Trigger_Rule"]].assign(
+            Date=lambda x: pd.to_datetime(x["Date"]).dt.strftime("%d.%m.%Y")
+        ),
+        use_container_width=True,
+        height=320,
+        hide_index=True,
     )
