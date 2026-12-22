@@ -1,3 +1,4 @@
+import json
 import math
 from datetime import date, timedelta
 
@@ -17,7 +18,6 @@ DEVICES = {
 COLORS = {"Completed": "#38bdf8", "Overdue": "#f87171", "Planned": "#4ade80"}
 MIN_CYCLE = 7
 HORIZON = 730
-FRAMES = 25
 
 
 def reliability(hours, eta, beta):
@@ -51,42 +51,75 @@ def simulate(events, daily_hours, eta, beta, today):
     return pd.DataFrame(rows, columns=["Date", "CR"])
 
 
-def style(fig, height):
-    fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="#112240",
-        plot_bgcolor="#0f1e36",
-        font=dict(color="#e6f1ff", size=10),
-        height=height,
-        margin=dict(l=8, r=8, t=26, b=8),
-        legend=dict(orientation="h", y=1.02, yanchor="bottom", x=1, xanchor="right"),
-    )
-    return fig
+def animated_line_html(sim_df, target, today):
+    pts = [
+        {"d": d.strftime("%Y-%m-%d"), "v": round(float(v), 2)}
+        for d, v in zip(sim_df["Date"], sim_df["CR"])
+    ]
+    today_str = today.strftime("%Y-%m-%d")
+    start_lbl = sim_df["Date"].iloc[0].strftime("%d.%m.%Y")
+    end_lbl = sim_df["Date"].iloc[-1].strftime("%d.%m.%Y")
+    data_json = json.dumps(pts)
 
+    return f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body {{ margin:0; padding:0; background:#112240; font-family:system-ui,sans-serif; color:#e6f1ff; overflow:hidden; }}
+  svg {{ width:100%; height:210px; display:block; }}
+</style>
+</head>
+<body>
+<svg id="chart" viewBox="0 0 640 210"></svg>
+<script>
+const pts = {data_json};
+const target = {target};
+const todayStr = "{today_str}";
+const todayIdx = pts.findIndex(p => p.d >= todayStr);
+const svg = document.getElementById("chart");
 
-def line_figure(part, full, target, today):
-    fig = go.Figure()
-    past = part[part["Date"] <= today]
-    future = part[part["Date"] >= today]
-    for df, name, color, dash in (
-        (past, "Past", "#38bdf8", "solid"),
-        (future, "Projected", "#4ade80", "dash"),
-    ):
-        fig.add_scatter(
-            x=df["Date"], y=df["CR"], name=name, mode="lines",
-            line=dict(color=color, dash=dash, width=2),
-        )
-    tip = part.iloc[-1]
-    fig.add_scatter(
-        x=[tip["Date"]], y=[tip["CR"]], mode="markers+text",
-        text=[f"{tip['CR']:.1f}%"], textposition="top center",
-        marker=dict(size=8, color="#fbbf24"), showlegend=False,
-    )
-    fig.add_hline(y=target, line_dash="dot", line_color="#fbbf24")
-    fig.add_vline(x=str(today), line_dash="dot", line_color="#f87171")
-    fig.update_xaxes(range=[full["Date"].iloc[0], full["Date"].iloc[-1]], gridcolor="#1e3a5f")
-    fig.update_yaxes(range=[0, 112], title="CR (%)", gridcolor="#1e3a5f")
-    return style(fig, 200)
+const X = i => 42 + (i / Math.max(1, pts.length - 1)) * 580;
+const Y = v => 180 - (v / 110) * 155;
+const txt = (x, y, s, a="middle", c="#a8c7fa") => `<text x="${{x}}" y="${{y}}" text-anchor="${{a}}" fill="${{c}}" font-size="10">${{s}}</text>`;
+
+const start = performance.now();
+function draw(now) {{
+  const f = Math.min(1, (now - start) / 2800);
+  const count = Math.max(1, Math.round(pts.length * f));
+  const shown = pts.slice(0, count);
+
+  const pastPts = shown.filter((_, i) => todayIdx === -1 || i <= todayIdx).map((p, i) => `${{X(i)}},${{Y(p.v)}}`).join(" ");
+  const futStart = todayIdx === -1 ? count : todayIdx;
+  const futPts = shown.slice(futStart).map((p, j) => `${{X(futStart + j)}},${{Y(p.v)}}`).join(" ");
+  const last = shown[shown.length - 1];
+  const lx = X(count - 1);
+  const ly = Y(last.v);
+
+  let html = "";
+  [0, 50, 100].forEach(n => {{
+    html += `<line x1="42" y1="${{Y(n)}}" x2="622" y2="${{Y(n)}}" stroke="#1e3a5f" stroke-width="1"/>`;
+    html += txt(36, Y(n) + 3, n + "%", "end", "#a8c7fa");
+  }});
+  html += `<line x1="42" y1="${{Y(target)}}" x2="622" y2="${{Y(target)}}" stroke="#fbbf24" stroke-dasharray="4" stroke-width="1.2"/>`;
+  if (todayIdx >= 0) {{
+    html += `<line x1="${{X(todayIdx)}}" y1="20" x2="${{X(todayIdx)}}" y2="180" stroke="#f87171" stroke-dasharray="4" stroke-width="1.4"/>`;
+    html += txt(X(todayIdx), 14, "TODAY", "middle", "#f87171");
+  }}
+  if (pastPts) html += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${{pastPts}}"/>`;
+  if (futPts) html += `<polyline fill="none" stroke="#4ade80" stroke-width="2" stroke-dasharray="5,3" points="${{futPts}}"/>`;
+  html += `<circle cx="${{lx}}" cy="${{ly}}" r="4" fill="#fbbf24"/>`;
+  html += txt(Math.min(lx, 595), ly - 8, last.v.toFixed(1) + "%", "middle", "#fbbf24");
+  html += txt(42, 198, "{start_lbl}", "start", "#a8c7fa");
+  html += txt(622, 198, "{end_lbl}", "end", "#a8c7fa");
+
+  svg.innerHTML = html;
+  if (f < 1) requestAnimationFrame(draw);
+}}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>"""
 
 
 def bar_figure(load):
@@ -99,10 +132,19 @@ def bar_figure(load):
             y=[sums.get(q, 0) for q in quarters],
         )
     top = load.groupby("Quarter")["Hours"].sum().max()
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="#112240",
+        plot_bgcolor="#0f1e36",
+        font=dict(color="#e6f1ff", size=10),
+        height=175,
+        barmode="stack",
+        margin=dict(l=8, r=8, t=26, b=8),
+        legend=dict(orientation="h", y=1.02, yanchor="bottom", x=1, xanchor="right"),
+    )
     fig.update_xaxes(gridcolor="#1e3a5f")
     fig.update_yaxes(range=[0, top * 1.15], title="Hours", gridcolor="#1e3a5f")
-    fig.update_layout(barmode="stack")
-    return style(fig, 170)
+    return fig
 
 
 def metric_card(label, value, sub=None, sub_color="#a8c7fa"):
@@ -147,16 +189,36 @@ st.markdown(
     [data-testid="stCheckbox"] p {
         color: #e6f1ff !important;
     }
-    [data-testid="stSelectbox"] div[data-baseweb="select"] span,
-    [data-testid="stSelectbox"] div[data-baseweb="select"] div,
+    /* Kutu içi renkleri netleştir: koyu lacivert üstünde beyaz yazı */
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+    [data-testid="stDateInput"] div[data-baseweb="input"],
+    [data-testid="stNumberInput"] div[data-baseweb="input"] {
+        background-color: #152b4f !important;
+        border-color: #2a558c !important;
+        color: #ffffff !important;
+    }
+    [data-testid="stSelectbox"] span,
+    [data-testid="stSelectbox"] div,
     [data-testid="stDateInput"] input,
-    [data-testid="stNumberInput"] input,
-    ul[role="listbox"] li {
-        color: #0b1528 !important;
+    [data-testid="stNumberInput"] input {
+        color: #ffffff !important;
+        -webkit-text-fill-color: #ffffff !important;
+    }
+    ul[role="listbox"], ul[role="listbox"] li {
+        background-color: #152b4f !important;
+        color: #ffffff !important;
+    }
+    ul[role="listbox"] li:hover {
+        background-color: #1e3a5f !important;
+    }
+    /* Uyarı/bilgi kutuları koyu lacivert üstünde açık yazı */
+    div[data-testid="stAlert"] {
+        background-color: #152b4f !important;
+        border: 1px solid #2a558c !important;
     }
     div[data-testid="stAlert"] p,
     div[data-testid="stAlert"] div {
-        color: #0b1528 !important;
+        color: #e6f1ff !important;
     }
     button[kind="primary"], button[kind="secondary"], .stDownloadButton button {
         background-color: #1e40af !important;
@@ -233,9 +295,10 @@ with right:
 
     sim = simulate(events, daily, eta, beta, today) if eta else None
     st.markdown("#### Reliability simulation")
-    line_slot = st.empty()
-    if sim is None:
-        line_slot.info("Reliability cannot be estimated without failure records. The plan follows the OEM calendar.")
+    if sim is not None:
+        components.html(animated_line_html(sim, target, today), height=220)
+    else:
+        st.info("Reliability cannot be estimated without failure records. The plan follows the OEM calendar.")
 
     st.markdown("#### Quarterly technician workload")
     st.plotly_chart(bar_figure(events), use_container_width=True, key="bar_chart")
@@ -250,17 +313,3 @@ with right:
         "maintenance_schedule.csv",
         "text/csv",
     )
-
-if sim is not None:
-    fig = line_figure(sim, sim, target, today)
-    step = max(1, len(sim) // FRAMES)
-    fig.frames = [
-        go.Frame(data=line_figure(sim.iloc[:i], sim, target, today).data)
-        for i in [*range(step, len(sim), step), len(sim)]
-    ]
-    fig.update_layout(updatemenus=[dict(
-        type="buttons", x=0, y=1.02, xanchor="left", yanchor="bottom",
-        buttons=[dict(label="▶ Play", method="animate",
-                      args=[None, {"frame": {"duration": 60, "redraw": True},
-                                   "transition": {"duration": 0}}])])])
-    line_slot.plotly_chart(fig, use_container_width=True)
