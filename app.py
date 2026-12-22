@@ -114,7 +114,9 @@ st.markdown(
         background-color: #0b1528 !important;
         color: #e6f1ff !important;
     }
-    h1, h2, h3, h4, p, label, span {
+    h1, h2, h3, h4,
+    [data-testid="stWidgetLabel"] p,
+    [data-testid="stCheckbox"] p {
         color: #e6f1ff !important;
     }
     div[data-testid="stMetric"] {
@@ -128,36 +130,21 @@ st.markdown(
     div[data-testid="stMetricDelta"] div {
         color: #e6f1ff !important;
     }
-    div[data-baseweb="select"] > div,
-    div[data-baseweb="input"] > div,
-    div[data-baseweb="base-input"] {
-        background-color: #152b4f !important;
-        border-color: #2a558c !important;
-        color: #e6f1ff !important;
+    [data-testid="stSelectbox"] div[data-baseweb="select"] span,
+    [data-testid="stSelectbox"] div[data-baseweb="select"] div,
+    [data-testid="stDateInput"] input,
+    [data-testid="stNumberInput"] input,
+    ul[role="listbox"] li {
+        color: #0b1528 !important;
     }
-    input {
-        color: #e6f1ff !important;
-        -webkit-text-fill-color: #e6f1ff !important;
-    }
-    ul[role="listbox"], ul[role="listbox"] li {
-        background-color: #152b4f !important;
-        color: #e6f1ff !important;
-    }
-    ul[role="listbox"] li:hover {
-        background-color: #1e3a5f !important;
+    div[data-testid="stAlert"] p,
+    div[data-testid="stAlert"] div {
+        color: #0b1528 !important;
     }
     button[kind="primary"], button[kind="secondary"], .stDownloadButton button {
         background-color: #1e40af !important;
         color: #ffffff !important;
         border: 1px solid #3b82f6 !important;
-    }
-    button[kind="primary"]:hover, button[kind="secondary"]:hover, .stDownloadButton button:hover {
-        background-color: #2563eb !important;
-    }
-    div[data-testid="stAlert"] {
-        background-color: #152b4f !important;
-        border: 1px solid #2a558c !important;
-        color: #e6f1ff !important;
     }
     </style>""",
     unsafe_allow_html=True,
