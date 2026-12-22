@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 st.set_page_config(
-    page_title="Görüntüleme Cihazları Bakım Takip Sistemi",
+    page_title="Imaging Devices Maintenance Tracking System",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
