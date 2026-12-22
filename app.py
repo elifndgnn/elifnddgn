@@ -1,6 +1,7 @@
-"""Run: streamlit run streamlit_app.py"""
 import streamlit as st
 import streamlit.components.v1 as components
+
+st.set_page_config(page_title="Maintenance Tracker", layout="wide")
 
 PAGE = r'''<!doctype html>
 <html lang="en" translate="no">
@@ -9,7 +10,6 @@ PAGE = r'''<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="google" content="notranslate">
 <title>Imaging Device Maintenance Tracker</title>
-<meta name="claude:search" content="A maintenance tracker for medical imaging devices such as CT and MRI scanners. Enter usage and failure data to see MTBF, reliability, an animated reliability curve, quarterly technician workload and a maintenance schedule on a dark blue dashboard.">
 <style>
 :root{box-sizing:border-box;color-scheme:dark;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
 *{box-sizing:inherit}
@@ -57,7 +57,7 @@ const now=new Date(), today=Date.UTC(now.getFullYear(),now.getMonth(),now.getDat
 $("dev").innerHTML=DEVICES.map((d,i)=>`<option value="${i}">${d[0]}</option>`).join("");
 $("last").max=new Date(today*DAY).toISOString().slice(0,10);
 let timer=0;
-function gamma(z){ // Lanczos approximation, z >= 0.5
+function gamma(z){
   const c=[676.5203681218851,-1259.1392167224028,771.32342877765313,-176.61502916214059,12.507343278686905,-.13857109526572012,9.9843695780195716e-6,1.5056327351493116e-7];
   z-=1;let x=.99999999999980993;c.forEach((v,i)=>x+=v/(z+i+1));
   const t=z+7.5;return Math.sqrt(2*Math.PI)*t**(z+.5)*Math.exp(-t)*x;
@@ -129,5 +129,4 @@ $("run").onclick=()=>{
 </html>
 '''
 
-st.set_page_config(page_title="Maintenance Tracker", layout="wide")
 components.html(PAGE, height=1100, scrolling=True)
