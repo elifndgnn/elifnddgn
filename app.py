@@ -162,6 +162,19 @@ def metric_card(label, value, sub=None, sub_color="#a8c7fa"):
     st.markdown(html, unsafe_allow_html=True)
 
 
+def info_box(message, border_color="#38bdf8", target_col=None):
+    html = (
+        f'<div style="background:#152b4f;border:1px solid #2a558c;border-left:5px solid {border_color};'
+        f'border-radius:8px;padding:12px 16px;margin-bottom:10px;color:#e6f1ff;font-size:0.92rem;">'
+        f'{message}'
+        f'</div>'
+    )
+    if target_col is not None:
+        target_col.markdown(html, unsafe_allow_html=True)
+    else:
+        st.markdown(html, unsafe_allow_html=True)
+
+
 st.set_page_config(page_title="Imaging Devices Maintenance Tracking System", layout="wide")
 components.html(
     """<script>
@@ -189,7 +202,6 @@ st.markdown(
     [data-testid="stCheckbox"] p {
         color: #e6f1ff !important;
     }
-    /* Kutu içi renkleri netleştir: koyu lacivert üstünde beyaz yazı */
     [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
     [data-testid="stDateInput"] div[data-baseweb="input"],
     [data-testid="stNumberInput"] div[data-baseweb="input"] {
@@ -211,14 +223,15 @@ st.markdown(
     ul[role="listbox"] li:hover {
         background-color: #1e3a5f !important;
     }
-    /* Uyarı/bilgi kutuları koyu lacivert üstünde açık yazı */
-    div[data-testid="stAlert"] {
+    div[data-testid="stAlert"],
+    div[data-testid="stAlertContainer"] {
         background-color: #152b4f !important;
         border: 1px solid #2a558c !important;
     }
     div[data-testid="stAlert"] p,
+    div[data-testid="stAlert"] span,
     div[data-testid="stAlert"] div {
-        color: #e6f1ff !important;
+        color: #ffffff !important;
     }
     button[kind="primary"], button[kind="secondary"], .stDownloadButton button {
         background-color: #1e40af !important;
@@ -248,7 +261,11 @@ with left:
     shorten_interval = st.checkbox("Shorten the interval to meet the reliability target")
 
 if None in (device, last, daily, total, failures):
-    right.info("Fill in all fields on the left and press Enter to run the simulation.")
+    info_box(
+        "Fill in all fields on the left and press Enter to run the simulation.",
+        border_color="#38bdf8",
+        target_col=right,
+    )
     st.stop()
 
 interval, man_hours = DEVICES[device]
@@ -287,18 +304,24 @@ with left:
 
 with right:
     if advice:
-        st.warning(advice)
+        info_box(advice, border_color="#fbbf24")
     if remaining < 0:
-        st.error(f"Maintenance is {-remaining} days overdue.")
+        info_box(f"Maintenance is {-remaining} days overdue.", border_color="#f87171")
     if failures > 0 and shorten_interval and predictive < MIN_CYCLE:
-        st.warning(f"Target reliability cannot be met with the {MIN_CYCLE}-day minimum interval.")
+        info_box(
+            f"Target reliability cannot be met with the {MIN_CYCLE}-day minimum interval.",
+            border_color="#fbbf24",
+        )
 
     sim = simulate(events, daily, eta, beta, today) if eta else None
     st.markdown("#### Reliability simulation")
     if sim is not None:
         components.html(animated_line_html(sim, target, today), height=220)
     else:
-        st.info("Reliability cannot be estimated without failure records. The plan follows the OEM calendar.")
+        info_box(
+            "Reliability cannot be estimated without failure records. The plan follows the OEM calendar.",
+            border_color="#38bdf8",
+        )
 
     st.markdown("#### Quarterly technician workload")
     st.plotly_chart(bar_figure(events), use_container_width=True, key="bar_chart")
