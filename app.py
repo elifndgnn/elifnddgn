@@ -209,18 +209,31 @@ st.markdown(
         border-color: #2a558c !important;
         color: #ffffff !important;
     }
+   [data-testid="stSelectbox"] div[data-baseweb="select"],
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+    [data-testid="stSelectbox"] div[data-baseweb="select"] > div > div {
+        background-color: #152b4f !important;
+        border-color: #2a558c !important;
+        color: #ffffff !important;
+    }
+    [data-testid="stSelectbox"] input,
     [data-testid="stSelectbox"] span,
-    [data-testid="stSelectbox"] div,
-    [data-testid="stDateInput"] input,
-    [data-testid="stNumberInput"] input {
+    [data-testid="stSelectbox"] div[value] {
         color: #ffffff !important;
         -webkit-text-fill-color: #ffffff !important;
     }
-    ul[role="listbox"], ul[role="listbox"] li {
+    [data-baseweb="popover"],
+    [data-baseweb="popover"] > div,
+    ul[role="listbox"],
+    ul[role="listbox"] li {
         background-color: #152b4f !important;
         color: #ffffff !important;
     }
-    ul[role="listbox"] li:hover {
+    ul[role="listbox"] li:hover,
+    ul[role="listbox"] li[aria-selected="true"] {
+        background-color: #2563eb !important;
+        color: #ffffff !important;
+    }
         background-color: #1e3a5f !important;
     }
     div[data-testid="stAlert"],
