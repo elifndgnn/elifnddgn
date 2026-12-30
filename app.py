@@ -29,6 +29,9 @@ TIER_COLORS = {
     "Check D": "#f472b6",
 }
 
+MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
 MIN_CYCLE = 7
 HORIZON_PAST = 730    # 2 years past
 HORIZON_FUTURE = 730  # 2 years future
@@ -57,17 +60,16 @@ def build_tier_events(tier_name, ref_date, past_cycle, future_cycle, today, hour
     start_limit = today - timedelta(days=HORIZON_PAST)
     end_limit = today + timedelta(days=HORIZON_FUTURE)
 
-    # 1. En son tamamlanan (<= today) ve bugunden sonraki ilk planlanan (> today) tarihi bul
     last_done, next_due = get_last_and_next(ref_date, future_cycle, today)
 
-    # 2. Past events (<= today -> ALWAYS Completed, no Overdue on old dates!)
+    # Past events (<= today -> ALWAYS Completed)
     d = last_done
     while d >= start_limit:
         rule_used = past_rule if d <= ref_date else future_rule
         events.insert(0, (d, tier_name, "Completed", hours, rule_used))
         d -= timedelta(days=past_cycle if d <= ref_date else future_cycle)
 
-    # 3. Future events (> today -> ALWAYS Planned)
+    # Future events (> today -> ALWAYS Planned)
     due = next_due
     while due <= end_limit:
         events.append((due, tier_name, "Planned", hours, future_rule))
@@ -81,45 +83,49 @@ def build_all_events(last_b, oem_b, future_b, today, man_hours):
     all_rows = []
     summary = {}
 
-    # Check A: Routine / Monthly QA (30 days)
+    hrs_a = 1.0
+    hrs_b = float(man_hours)
+    hrs_c = round(man_hours * 1.5, 1)
+    hrs_d = round(man_hours * 5.0, 1)
+
     rows_a, last_a, next_a = build_tier_events(
-        "Check A", last_b, 30, 30, today, 1.0, "30-day routine", "30-day routine"
+        "Check A", last_b, 30, 30, today, hrs_a, "30-day routine", "30-day routine"
     )
     all_rows.extend(rows_a)
-    summary["Check A"] = (last_a, next_a, 30, "Monthly QA / Phantom")
+    summary["Check A"] = (last_a, next_a, 30, hrs_a, "Monthly QA / Phantom")
 
-    # Check B: Standard PM (OEM in past, OEM or R=0.90 in future)
     rows_b, last_b_done, next_b = build_tier_events(
-        "Check B", last_b, oem_b, future_b, today, float(man_hours), "OEM calendar", rule_b_future
+        "Check B", last_b, oem_b, future_b, today, hrs_b, "OEM calendar", rule_b_future
     )
     all_rows.extend(rows_b)
-    summary["Check B"] = (last_b_done, next_b, future_b, f"PM ({rule_b_future})")
+    summary["Check B"] = (last_b_done, next_b, future_b, hrs_b, f"PM ({rule_b_future})")
 
-    # Check C: Annual Full Calibration (365 days)
     rows_c, last_c, next_c = build_tier_events(
-        "Check C", last_b, 365, 365, today, round(man_hours * 1.5, 1), "Annual (12M)", "Annual (12M)"
+        "Check C", last_b, 365, 365, today, hrs_c, "Annual (12M)", "Annual (12M)"
     )
     all_rows.extend(rows_c)
-    summary["Check C"] = (last_c, next_c, 365, "Annual Calibration")
+    summary["Check C"] = (last_c, next_c, 365, hrs_c, "Annual Calibration")
 
-    # Check D: Major Overhaul (6 years = 2190 days)
     last_d, next_d = get_last_and_next(last_b, 2190, today)
-    all_rows.append((last_d, "Check D", "Completed", round(man_hours * 5.0, 1), "Major overhaul (6Y)"))
-    all_rows.append((next_d, "Check D", "Planned", round(man_hours * 5.0, 1), "Major overhaul (6Y)"))
-    summary["Check D"] = (last_d, next_d, 2190, "Major Overhaul (6Y)")
+    all_rows.append((last_d, "Check D", "Completed", hrs_d, "Major overhaul (6Y)"))
+    all_rows.append((next_d, "Check D", "Planned", hrs_d, "Major overhaul (6Y)"))
+    summary["Check D"] = (last_d, next_d, 2190, hrs_d, "Major Overhaul (6Y)")
 
     df = pd.DataFrame(all_rows, columns=["Date", "Tier", "Status", "Hours", "Rule"])
+    df["Date_dt"] = pd.to_datetime(df["Date"])
+    df["Year"] = df["Date_dt"].dt.year
+    df["Month"] = df["Date_dt"].dt.month
     df = df.sort_values(["Date", "Tier"]).reset_index(drop=True)
     return df, summary
 
 
-def tier_summary_card(tier, desc, last_dt, next_dt, cycle_days, today):
+def tier_summary_card(tier, desc, last_dt, next_dt, cycle_days, workload_hrs, today):
     diff = (next_dt - today).days
     if diff <= 15:
-        badge_txt = f"CRITICAL ({diff} days left)"
+        badge_txt = f"CRITICAL ({diff}d left)"
         badge_color = "#fbbf24"
     else:
-        badge_txt = f"PLANNED ({diff} days left)"
+        badge_txt = f"PLANNED ({diff}d left)"
         badge_color = "#4ade80"
 
     border_col = TIER_COLORS.get(tier, "#38bdf8")
@@ -131,8 +137,9 @@ def tier_summary_card(tier, desc, last_dt, next_dt, cycle_days, today):
         f'<span style="color:#a8c7fa;font-size:0.72rem;">Every {cycle_days}d</span>'
         f'</div>'
         f'<div style="color:#94a3b8;font-size:0.72rem;margin-bottom:6px;">{desc}</div>'
-        f'<div style="color:#e6f1ff;font-size:0.8rem;"><b>Last:</b> {last_dt.strftime("%d.%m.%Y")}</div>'
-        f'<div style="color:#ffffff;font-size:0.85rem;margin-top:2px;"><b>Next:</b> {next_dt.strftime("%d.%m.%Y")}</div>'
+        f'<div style="color:#e6f1ff;font-size:0.79rem;"><b>Last:</b> {last_dt.strftime("%d.%m.%Y")}</div>'
+        f'<div style="color:#ffffff;font-size:0.83rem;margin-top:2px;"><b>Next:</b> {next_dt.strftime("%d.%m.%Y")}</div>'
+        f'<div style="color:#fbbf24;font-size:0.79rem;margin-top:3px;"><b>Workload:</b> {workload_hrs:.1f} hrs</div>'
         f'<div style="display:inline-block;margin-top:6px;padding:2px 7px;border-radius:5px;'
         f'background:#0f1e36;color:{badge_color};font-size:0.72rem;font-weight:700;">{badge_txt}</div>'
         f'</div>'
@@ -149,7 +156,7 @@ def timeline_figure(df, today, device_name):
         if sub.empty:
             continue
         fig.add_trace(go.Scatter(
-            x=pd.to_datetime(sub["Date"]),
+            x=sub["Date_dt"],
             y=sub["Tier"],
             mode="markers",
             name=status,
@@ -185,13 +192,49 @@ def timeline_figure(df, today, device_name):
         paper_bgcolor="#112240",
         plot_bgcolor="#0f1e36",
         font=dict(color="#e6f1ff", size=11),
-        height=270,
+        height=265,
         margin=dict(l=12, r=12, t=42, b=16),
         legend=dict(orientation="h", y=1.02, yanchor="bottom", x=1, xanchor="right"),
         yaxis=dict(categoryorder="array", categoryarray=["Check D", "Check C", "Check B", "Check A"]),
     )
     fig.update_xaxes(gridcolor="#1e3a5f", tickformat="%b %Y")
     fig.update_yaxes(gridcolor="#1e3a5f")
+    return fig
+
+
+def monthly_bar_figure(df_year, selected_year, device_name):
+    fig = go.Figure()
+    months = list(range(1, 13))
+
+    for status, color in COLORS.items():
+        sums = df_year[df_year["Status"] == status].groupby("Month")["Hours"].sum()
+        y_vals = [float(sums.get(m, 0.0)) for m in months]
+        fig.add_bar(
+            x=MONTH_NAMES,
+            y=y_vals,
+            name=status,
+            marker_color=color,
+            text=[f"{v:.1f}" if v > 0 else "" for v in y_vals],
+            textposition="inside",
+            hovertemplate=f"<b>%{{x}} {selected_year}</b><br>Status: {status}<br>Hours: %{{y:.1f}} hrs<extra></extra>",
+        )
+
+    monthly_totals = df_year.groupby("Month")["Hours"].sum()
+    top = float(monthly_totals.max()) if not monthly_totals.empty else 1.0
+
+    fig.update_layout(
+        title=dict(text=f"Monthly Technician Workload ({selected_year}) — {device_name}", font=dict(size=13, color="#e6f1ff")),
+        template="plotly_dark",
+        paper_bgcolor="#112240",
+        plot_bgcolor="#0f1e36",
+        font=dict(color="#e6f1ff", size=10.5),
+        height=230,
+        barmode="stack",
+        margin=dict(l=12, r=12, t=42, b=16),
+        legend=dict(orientation="h", y=1.02, yanchor="bottom", x=1, xanchor="right"),
+    )
+    fig.update_xaxes(gridcolor="#1e3a5f", categoryorder="array", categoryarray=MONTH_NAMES)
+    fig.update_yaxes(range=[0, max(top * 1.2, 2)], title="Man-Hours", gridcolor="#1e3a5f")
     return fig
 
 
@@ -277,33 +320,6 @@ requestAnimationFrame(draw);
 </html>"""
 
 
-def bar_figure(load):
-    fig = go.Figure()
-    quarters = sorted(load["Quarter"].unique())
-    for status, color in COLORS.items():
-        sums = load[load["Status"] == status].groupby("Quarter")["Hours"].sum()
-        fig.add_bar(
-            x=quarters,
-            name=status,
-            marker_color=color,
-            y=[sums.get(q, 0) for q in quarters],
-        )
-    top = load.groupby("Quarter")["Hours"].sum().max()
-    fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="#112240",
-        plot_bgcolor="#0f1e36",
-        font=dict(color="#e6f1ff", size=10),
-        height=175,
-        barmode="stack",
-        margin=dict(l=8, r=8, t=26, b=8),
-        legend=dict(orientation="h", y=1.02, yanchor="bottom", x=1, xanchor="right"),
-    )
-    fig.update_xaxes(gridcolor="#1e3a5f")
-    fig.update_yaxes(range=[0, top * 1.15], title="Hours", gridcolor="#1e3a5f")
-    return fig
-
-
 def metric_card(label, value, sub=None, sub_color="#a8c7fa"):
     sub_html = (
         f'<div style="display:inline-block;margin-top:4px;padding:2px 7px;border-radius:5px;background:#1e3a5f;color:{sub_color};font-size:0.75rem;font-weight:600;">{sub}</div>'
@@ -363,7 +379,7 @@ with left:
 
 if None in (device, last, daily, total, failures):
     info_box(
-        "Fill in all fields on the left and press Enter to view Check A / B / C / D dates and the maintenance timeline.",
+        "Fill in all fields on the left and press Enter to view Check A / B / C / D dates, timeline, and monthly technician workload.",
         border_color="#38bdf8",
         target_col=right,
     )
@@ -389,7 +405,6 @@ if failures > 0:
             )
 
 events_all, summary = build_all_events(last, oem_interval, future_cycle, today, man_hours)
-events_all["Quarter"] = pd.PeriodIndex(pd.to_datetime(events_all["Date"]), freq="Q").astype(str)
 events_b = events_all[events_all["Tier"] == "Check B"].copy().reset_index(drop=True)
 
 with left:
@@ -410,13 +425,13 @@ with right:
     if advice:
         info_box(advice, border_color="#fbbf24")
 
-    # 1. CHECK A / B / C / D SUMMARY CARDS (Last <= today, Next > today)
+    # 1. CHECK A / B / C / D SUMMARY CARDS (Last, Next, and Workload)
     st.markdown("#### Last & Next Maintenance Summary (Check A / B / C / D)")
     t1, t2, t3, t4 = st.columns(4)
     for col, tier in zip((t1, t2, t3, t4), ("Check A", "Check B", "Check C", "Check D")):
-        l_dt, n_dt, cyc, desc = summary[tier]
+        l_dt, n_dt, cyc, w_hrs, desc = summary[tier]
         with col:
-            tier_summary_card(tier, desc, l_dt, n_dt, cyc, today)
+            tier_summary_card(tier, desc, l_dt, n_dt, cyc, w_hrs, today)
 
     # 2. FULL DEVICE TIMELINE
     st.plotly_chart(timeline_figure(events_all, today, device), use_container_width=True, key="timeline_chart")
@@ -432,9 +447,17 @@ with right:
             border_color="#38bdf8",
         )
 
-    # 4. WORKLOAD BAR CHART
-    st.markdown("#### Quarterly technician workload (All Tiers)")
-    st.plotly_chart(bar_figure(events_all), use_container_width=True, key="bar_chart")
+    # 4. YEARLY FILTERABLE MONTHLY WORKLOAD (12 Months: Jan - Dec)
+    st.markdown("#### Monthly Technician Workload (Filter by Year)")
+    available_years = sorted(events_all["Year"].unique())
+    default_idx = available_years.index(today.year) if today.year in available_years else 0
+    selected_year = st.selectbox("Select Year", available_years, index=default_idx, key="workload_year")
+
+    df_year = events_all[events_all["Year"] == selected_year].copy()
+    total_yr_hours = df_year["Hours"].sum()
+    st.caption(f"Total required technician workload in **{selected_year}** for **{device}**: **{total_yr_hours:.1f} Man-Hours**")
+
+    st.plotly_chart(monthly_bar_figure(df_year, selected_year, device), use_container_width=True, key="monthly_bar_chart")
 
     # 5. FILTERABLE SCHEDULE TABLE
     st.markdown("#### Detailed Maintenance Schedule (A / B / C / D)")
