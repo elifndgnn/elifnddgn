@@ -19,7 +19,6 @@ DEVICES = {
 
 COLORS = {
     "Completed": "#38bdf8",
-    "Overdue": "#f87171",
     "Planned": "#4ade80",
 }
 
@@ -39,61 +38,84 @@ def reliability(hours, eta, beta):
     return math.exp(-((hours / eta) ** beta))
 
 
-def build_tier_events(tier_name, last_date, past_cycle, future_cycle, today, hours, past_rule, future_rule):
+def get_last_and_next(ref_date, cycle_days, today):
+    """
+    ref_date'den baslayarak cycle_days adimlariyla:
+    - today'den onceki veya esit EN SON tarih = last_dt (Completed)
+    - today'den sonraki ILK tarih = next_dt (Planned)
+    """
+    dt = ref_date
+    while dt + timedelta(days=cycle_days) <= today:
+        dt += timedelta(days=cycle_days)
+    last_dt = dt
+    next_dt = dt + timedelta(days=cycle_days)
+    return last_dt, next_dt
+
+
+def build_tier_events(tier_name, ref_date, past_cycle, future_cycle, today, hours, past_rule, future_rule):
     events = []
     start_limit = today - timedelta(days=HORIZON_PAST)
     end_limit = today + timedelta(days=HORIZON_FUTURE)
 
-    # Past (including last_date as Completed)
-    events.append((last_date, tier_name, "Completed", hours, past_rule))
-    d = last_date - timedelta(days=past_cycle)
-    while d >= start_limit:
-        events.insert(0, (d, tier_name, "Completed", hours, past_rule))
-        d -= timedelta(days=past_cycle)
+    # 1. En son tamamlanan (<= today) ve bugunden sonraki ilk planlanan (> today) tarihi bul
+    last_done, next_due = get_last_and_next(ref_date, future_cycle, today)
 
-    # Future (Overdue if < today, Planned if >= today)
-    due = last_date + timedelta(days=future_cycle)
+    # 2. Past events (<= today -> ALWAYS Completed, no Overdue on old dates!)
+    d = last_done
+    while d >= start_limit:
+        rule_used = past_rule if d <= ref_date else future_rule
+        events.insert(0, (d, tier_name, "Completed", hours, rule_used))
+        d -= timedelta(days=past_cycle if d <= ref_date else future_cycle)
+
+    # 3. Future events (> today -> ALWAYS Planned)
+    due = next_due
     while due <= end_limit:
-        status = "Overdue" if due < today else "Planned"
-        events.append((due, tier_name, status, hours, future_rule))
+        events.append((due, tier_name, "Planned", hours, future_rule))
         due += timedelta(days=future_cycle)
 
-    return events
+    return events, last_done, next_due
 
 
 def build_all_events(last_b, oem_b, future_b, today, man_hours):
     rule_b_future = "R=0.90 target" if future_b < oem_b else "OEM calendar"
     all_rows = []
+    summary = {}
 
     # Check A: Routine / Monthly QA (30 days)
-    all_rows.extend(build_tier_events(
+    rows_a, last_a, next_a = build_tier_events(
         "Check A", last_b, 30, 30, today, 1.0, "30-day routine", "30-day routine"
-    ))
+    )
+    all_rows.extend(rows_a)
+    summary["Check A"] = (last_a, next_a, 30, "Monthly QA / Phantom")
+
     # Check B: Standard PM (OEM in past, OEM or R=0.90 in future)
-    all_rows.extend(build_tier_events(
+    rows_b, last_b_done, next_b = build_tier_events(
         "Check B", last_b, oem_b, future_b, today, float(man_hours), "OEM calendar", rule_b_future
-    ))
+    )
+    all_rows.extend(rows_b)
+    summary["Check B"] = (last_b_done, next_b, future_b, f"PM ({rule_b_future})")
+
     # Check C: Annual Full Calibration (365 days)
-    all_rows.extend(build_tier_events(
+    rows_c, last_c, next_c = build_tier_events(
         "Check C", last_b, 365, 365, today, round(man_hours * 1.5, 1), "Annual (12M)", "Annual (12M)"
-    ))
+    )
+    all_rows.extend(rows_c)
+    summary["Check C"] = (last_c, next_c, 365, "Annual Calibration")
+
     # Check D: Major Overhaul (6 years = 2190 days)
-    last_d = last_b
-    next_d = last_d + timedelta(days=2190)
+    last_d, next_d = get_last_and_next(last_b, 2190, today)
     all_rows.append((last_d, "Check D", "Completed", round(man_hours * 5.0, 1), "Major overhaul (6Y)"))
-    all_rows.append((next_d, "Check D", "Overdue" if next_d < today else "Planned", round(man_hours * 5.0, 1), "Major overhaul (6Y)"))
+    all_rows.append((next_d, "Check D", "Planned", round(man_hours * 5.0, 1), "Major overhaul (6Y)"))
+    summary["Check D"] = (last_d, next_d, 2190, "Major Overhaul (6Y)")
 
     df = pd.DataFrame(all_rows, columns=["Date", "Tier", "Status", "Hours", "Rule"])
     df = df.sort_values(["Date", "Tier"]).reset_index(drop=True)
-    return df
+    return df, summary
 
 
 def tier_summary_card(tier, desc, last_dt, next_dt, cycle_days, today):
     diff = (next_dt - today).days
-    if diff < 0:
-        badge_txt = f"OVERDUE ({-diff} days)"
-        badge_color = "#f87171"
-    elif diff <= 15:
+    if diff <= 15:
         badge_txt = f"CRITICAL ({diff} days left)"
         badge_color = "#fbbf24"
     else:
@@ -122,7 +144,6 @@ def timeline_figure(df, today, device_name):
     fig = go.Figure()
     today_dt = pd.to_datetime(today)
 
-    # Filter out Check D far beyond 2029 from main zoomed view if needed, or keep all
     for status, color in COLORS.items():
         sub = df[df["Status"] == status]
         if sub.empty:
@@ -135,7 +156,7 @@ def timeline_figure(df, today, device_name):
             marker=dict(
                 size=11,
                 color=color,
-                symbol="circle" if status == "Planned" else ("diamond" if status == "Overdue" else "square"),
+                symbol="square" if status == "Completed" else "circle",
                 line=dict(width=1, color="#0f1e36"),
             ),
             customdata=sub[["Hours", "Rule"]].values,
@@ -148,12 +169,7 @@ def timeline_figure(df, today, device_name):
             ),
         ))
 
-    fig.add_vline(
-        x=today_dt,
-        line_width=2,
-        line_dash="dash",
-        line_color="#f87171",
-    )
+    fig.add_vline(x=today_dt, line_width=2, line_dash="dash", line_color="#f87171")
     fig.add_annotation(
         x=today_dt,
         y=1.06,
@@ -180,7 +196,7 @@ def timeline_figure(df, today, device_name):
 
 
 def simulate(events_b, daily_hours, eta, beta, today):
-    resets = set(events_b.loc[events_b["Status"] != "Overdue", "Date"])
+    resets = set(events_b["Date"])
     day, end = events_b["Date"].iloc[0], today + timedelta(days=HORIZON_FUTURE)
     age, rows = 0.0, []
     while day <= end:
@@ -334,7 +350,7 @@ left, right = st.columns([1.0, 1.45], gap="large")
 with left:
     st.subheader("Device and operational inputs")
     device = st.selectbox("Device", list(DEVICES), index=None, placeholder="Select a device")
-    last = st.date_input("Last maintenance date (Check B reference)", value=None, max_value=today, format="DD.MM.YYYY")
+    last = st.date_input("Last maintenance date (reference)", value=None, max_value=today, format="DD.MM.YYYY")
     c_in1, c_in2 = st.columns(2)
     with c_in1:
         daily = st.number_input("Daily operating hours", 0.1, 24.0, value=None, step=0.5, placeholder="Enter hours")
@@ -372,7 +388,7 @@ if failures > 0:
                 f"{predictive} days or less. Check the box on the left to apply this to the future timeline."
             )
 
-events_all = build_all_events(last, oem_interval, future_cycle, today, man_hours)
+events_all, summary = build_all_events(last, oem_interval, future_cycle, today, man_hours)
 events_all["Quarter"] = pd.PeriodIndex(pd.to_datetime(events_all["Date"]), freq="Q").astype(str)
 events_b = events_all[events_all["Tier"] == "Check B"].copy().reset_index(drop=True)
 
@@ -394,19 +410,15 @@ with right:
     if advice:
         info_box(advice, border_color="#fbbf24")
 
-    # 1. CHECK A / B / C / D SUMMARY CARDS (Last & Next dates clearly shown)
+    # 1. CHECK A / B / C / D SUMMARY CARDS (Last <= today, Next > today)
     st.markdown("#### Last & Next Maintenance Summary (Check A / B / C / D)")
     t1, t2, t3, t4 = st.columns(4)
-    with t1:
-        tier_summary_card("Check A", "Monthly QA / Phantom", last, last + timedelta(days=30), 30, today)
-    with t2:
-        tier_summary_card("Check B", f"PM ({rule})", last, last + timedelta(days=future_cycle), future_cycle, today)
-    with t3:
-        tier_summary_card("Check C", "Annual Calibration", last, last + timedelta(days=365), 365, today)
-    with t4:
-        tier_summary_card("Check D", "Major Overhaul (6Y)", last, last + timedelta(days=2190), 2190, today)
+    for col, tier in zip((t1, t2, t3, t4), ("Check A", "Check B", "Check C", "Check D")):
+        l_dt, n_dt, cyc, desc = summary[tier]
+        with col:
+            tier_summary_card(tier, desc, l_dt, n_dt, cyc, today)
 
-    # 2. FULL DEVICE TIMELINE (All Checks A/B/C/D on one timeline)
+    # 2. FULL DEVICE TIMELINE
     st.plotly_chart(timeline_figure(events_all, today, device), use_container_width=True, key="timeline_chart")
 
     # 3. CR SIMULATION (Animated)
