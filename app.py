@@ -15,34 +15,71 @@ DEVICES = {
     "GE LOGIQ E10 (Ultrasound)": (180, 2),
     "GE OEC Elite (C-Arm)": (180, 4),
 }
-COLORS = {"Completed": "#38bdf8", "Overdue": "#f87171", "Planned": "#4ade80"}
+
+COLORS = {
+    "Completed": "#38bdf8",
+    "Overdue": "#f87171",
+    "Planned": "#4ade80",
+}
+
 MIN_CYCLE = 7
-HORIZON = 730
+HORIZON = 730  # 2 years past & 2 years future
 
 
 def reliability(hours, eta, beta):
     return math.exp(-((hours / eta) ** beta))
 
 
-def build_events(last, cycle, today):
-    events = [(last, "Completed")]
-    d = last - timedelta(days=cycle)
-    while d >= today - timedelta(days=HORIZON):
-        events.insert(0, (d, "Completed"))
-        d -= timedelta(days=cycle)
+def build_events(last, oem_cycle, future_cycle, today, man_hours):
+    events = []
+    start_limit = today - timedelta(days=HORIZON)
+    end_limit = today + timedelta(days=HORIZON)
 
-    due = last + timedelta(days=cycle)
-    while due <= today + timedelta(days=HORIZON):
+    # 1. CHECK B — Past 2 years (Always completed on time per OEM calendar)
+    events.append((last, "Check B (PM)", "Completed", man_hours, "OEM calendar"))
+    d = last - timedelta(days=oem_cycle)
+    while d >= start_limit:
+        events.insert(0, (d, "Check B (PM)", "Completed", man_hours, "OEM calendar"))
+        d -= timedelta(days=oem_cycle)
+
+    # 2. CHECK B — Future 2 years (Overdue if < today, Planned if >= today; R=0.90 if selected)
+    rule_label = "R=0.90 target" if future_cycle < oem_cycle else "OEM calendar"
+    due = last + timedelta(days=future_cycle)
+    while due <= end_limit:
         status = "Overdue" if due < today else "Planned"
-        events.append((due, status))
-        due += timedelta(days=cycle)
+        events.append((due, "Check B (PM)", status, man_hours, rule_label))
+        due += timedelta(days=future_cycle)
 
-    return pd.DataFrame(events, columns=["Date", "Status"])
+    # 3. CHECK A — Monthly (30-day Routine / QA & Phantom Test)
+    a_past = last - timedelta(days=30)
+    while a_past >= start_limit:
+        events.append((a_past, "Check A (Monthly QA)", "Completed", 1.0, "30-day routine"))
+        a_past -= timedelta(days=30)
+    a_due = last + timedelta(days=30)
+    while a_due <= end_limit:
+        status = "Overdue" if a_due < today else "Planned"
+        events.append((a_due, "Check A (Monthly QA)", status, 1.0, "30-day routine"))
+        a_due += timedelta(days=30)
+
+    # 4. CHECK C — Annual (365-day Full System Calibration)
+    c_past = last - timedelta(days=365)
+    while c_past >= start_limit:
+        events.append((c_past, "Check C (12M Full)", "Completed", man_hours * 1.5, "Annual calibration"))
+        c_past -= timedelta(days=365)
+    c_due = last + timedelta(days=365)
+    while c_due <= end_limit:
+        status = "Overdue" if c_due < today else "Planned"
+        events.append((c_due, "Check C (12M Full)", status, man_hours * 1.5, "Annual calibration"))
+        c_due += timedelta(days=365)
+
+    df = pd.DataFrame(events, columns=["Date", "Tier", "Status", "Hours", "Rule"])
+    df = df.sort_values("Date").reset_index(drop=True)
+    return df
 
 
-def simulate(events, daily_hours, eta, beta, today):
-    resets = set(events.loc[events["Status"] != "Overdue", "Date"])
-    day, end = events["Date"].iloc[0], today + timedelta(days=HORIZON)
+def simulate(events_b, daily_hours, eta, beta, today):
+    resets = set(events_b.loc[events_b["Status"] != "Overdue", "Date"])
+    day, end = events_b["Date"].iloc[0], today + timedelta(days=HORIZON)
     age, rows = 0.0, []
     while day <= end:
         age = 0.0 if day in resets else age + daily_hours
@@ -128,7 +165,9 @@ def bar_figure(load):
     for status, color in COLORS.items():
         sums = load[load["Status"] == status].groupby("Quarter")["Hours"].sum()
         fig.add_bar(
-            x=quarters, name=status, marker_color=color,
+            x=quarters,
+            name=status,
+            marker_color=color,
             y=[sums.get(q, 0) for q in quarters],
         )
     top = load.groupby("Quarter")["Hours"].sum().max()
@@ -202,7 +241,7 @@ with left:
         total = st.number_input("Total operating hours", 1.0, value=None, step=100.0, placeholder="Enter hours")
         beta = st.number_input("Weibull β", 0.5, 5.0, 1.0, 0.1)
     target = st.slider("Target reliability (%)", 50, 99, 90)
-    shorten_interval = st.checkbox("Shorten the interval to meet the reliability target")
+    shorten_interval = st.checkbox("Shorten future interval to meet the reliability target (R=0.90)")
 
 if None in (device, last, daily, total, failures):
     info_box(
@@ -212,8 +251,8 @@ if None in (device, last, daily, total, failures):
     )
     st.stop()
 
-interval, man_hours = DEVICES[device]
-cycle, rule, eta, mtbf, fr_n, advice = interval, "OEM calendar", None, None, None, None
+oem_interval, man_hours = DEVICES[device]
+future_cycle, rule, eta, mtbf, fr_n, advice = oem_interval, "OEM calendar", None, None, None, None
 predictive = None
 
 if failures > 0:
@@ -222,19 +261,21 @@ if failures > 0:
     eta = mtbf / math.gamma(1 + 1 / beta)
     limit_hours = eta * (-math.log(target / 100)) ** (1 / beta)
     predictive = math.floor(limit_hours / daily)
-    if predictive < interval:
+    if predictive < oem_interval:
         if shorten_interval:
-            cycle, rule = max(MIN_CYCLE, predictive), "Reliability target"
+            future_cycle, rule = max(MIN_CYCLE, predictive), "R=0.90 target"
         else:
             advice = (
-                f"Advice only: reaching {target}% reliability needs maintenance every "
-                f"{predictive} days or less. The schedule currently follows the OEM interval."
+                f"Recommendation: reaching {target}% reliability needs Check B maintenance every "
+                f"{predictive} days or less. Past 2 years are shown as completed per OEM calendar ({oem_interval} days); "
+                f"check the box on the left to apply R={target}% to the future 2-year schedule."
             )
 
-events = build_events(last, cycle, today)
-events["Hours"] = man_hours
-events["Quarter"] = pd.PeriodIndex(pd.to_datetime(events["Date"]), freq="Q").astype(str)
-next_date = last + timedelta(days=cycle)
+events_all = build_events(last, oem_interval, future_cycle, today, man_hours)
+events_all["Quarter"] = pd.PeriodIndex(pd.to_datetime(events_all["Date"]), freq="Q").astype(str)
+events_b = events_all[events_all["Tier"] == "Check B (PM)"].copy().reset_index(drop=True)
+
+next_date = last + timedelta(days=future_cycle)
 remaining = (next_date - today).days
 
 with left:
@@ -242,29 +283,29 @@ with left:
     with a:
         metric_card("MTBF (hours)", f"{mtbf:,.0f}" if mtbf else "Insufficient data")
         metric_card("Failure Rate (FRn)", f"{fr_n:.6f} /hr" if fr_n is not None else "0.000000 /hr")
-        metric_card("Maintenance interval", f"{cycle} days", rule, "#a8c7fa")
+        metric_card("Active Check B Interval", f"{future_cycle} days", rule, "#a8c7fa")
     with b:
         metric_card(
             "Component Reliability (30-Day CR)",
             f"{100 * reliability(30 * daily, eta, beta):.1f}%" if eta else "Insufficient data",
         )
-        metric_card("Required Workload", f"{man_hours} Man-Hours")
+        metric_card("Check B Workload", f"{man_hours} Man-Hours")
         rem_color = "#f87171" if remaining < 0 else "#4ade80"
-        metric_card("Next maintenance", next_date.strftime("%d.%m.%Y"), f"{remaining} days", rem_color)
+        metric_card("Next Check B Maintenance", next_date.strftime("%d.%m.%Y"), f"{remaining} days", rem_color)
 
 with right:
     if advice:
         info_box(advice, border_color="#fbbf24")
     if remaining < 0:
-        info_box(f"Maintenance is {-remaining} days overdue.", border_color="#f87171")
+        info_box(f"Check B maintenance is {-remaining} days overdue.", border_color="#f87171")
     if failures > 0 and shorten_interval and predictive < MIN_CYCLE:
         info_box(
             f"Target reliability cannot be met with the {MIN_CYCLE}-day minimum interval.",
             border_color="#fbbf24",
         )
 
-    sim = simulate(events, daily, eta, beta, today) if eta else None
-    st.markdown("#### Component Reliability (CR) simulation")
+    sim = simulate(events_b, daily, eta, beta, today) if eta else None
+    st.markdown("#### Component Reliability (CR) simulation — Past 2 Years (OEM) & Future 2 Years")
     if sim is not None:
         components.html(animated_line_html(sim, target, today), height=220)
     else:
@@ -273,16 +314,22 @@ with right:
             border_color="#38bdf8",
         )
 
-    st.markdown("#### Quarterly technician workload")
-    st.plotly_chart(bar_figure(events), use_container_width=True, key="bar_chart")
+    st.markdown("#### Quarterly technician workload (Check B)")
+    st.plotly_chart(bar_figure(events_b), use_container_width=True, key="bar_chart")
 
-    st.markdown("#### Maintenance schedule")
-    table = events[["Date", "Status", "Hours"]].copy()
+    st.markdown("#### 4-Year Maintenance Schedule (Check A / B / C)")
+    tier_filter = st.multiselect(
+        "Filter maintenance tiers",
+        ["Check A (Monthly QA)", "Check B (PM)", "Check C (12M Full)"],
+        default=["Check B (PM)", "Check C (12M Full)"],
+    )
+    filtered = events_all[events_all["Tier"].isin(tier_filter)].copy()
+    table = filtered[["Date", "Tier", "Status", "Hours", "Rule"]].copy()
     table["Date"] = pd.to_datetime(table["Date"]).dt.strftime("%d.%m.%Y")
-    st.dataframe(table, hide_index=True, use_container_width=True, height=180)
+    st.dataframe(table, hide_index=True, use_container_width=True, height=220)
     st.download_button(
-        "Download schedule as CSV",
-        table.to_csv(index=False).encode("utf-8-sig"),
-        "maintenance_schedule.csv",
+        "Download full A/B/C schedule as CSV",
+        events_all.assign(Date=pd.to_datetime(events_all["Date"]).dt.strftime("%d.%m.%Y")).to_csv(index=False).encode("utf-8-sig"),
+        "maintenance_schedule_4yr_ABC.csv",
         "text/csv",
     )
