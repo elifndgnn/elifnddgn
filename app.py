@@ -108,7 +108,8 @@ def build_all_events(last_b, oem_b, future_b, today, man_hours):
 
     last_d, next_d = get_last_and_next(last_b, 2190, today)
     all_rows.append((last_d, "Check D", "Completed", hrs_d, "Major overhaul (6Y)"))
-    all_rows.append((next_d, "Check D", "Planned", hrs_d, "Major overhaul (6Y)"))
+    if next_d <= today + timedelta(days=HORIZON_FUTURE):
+        all_rows.append((next_d, "Check D", "Planned", hrs_d, "Major overhaul (6Y)"))
     summary["Check D"] = (last_d, next_d, 2190, hrs_d, "Major Overhaul (6Y)")
 
     df = pd.DataFrame(all_rows, columns=["Date", "Tier", "Status", "Hours", "Rule"])
@@ -147,59 +148,103 @@ def tier_summary_card(tier, desc, last_dt, next_dt, cycle_days, workload_hrs, to
     st.markdown(html, unsafe_allow_html=True)
 
 
-def timeline_figure(df, today, device_name):
-    fig = go.Figure()
-    today_dt = pd.to_datetime(today)
+def animated_timeline_html(df, today, device_name):
+    tier_y = {"Check A": 175, "Check B": 135, "Check C": 95, "Check D": 55}
+    min_d = df["Date"].min()
+    max_d = max(df["Date"].max(), today + timedelta(days=HORIZON_FUTURE))
+    total_days = max(1, (max_d - min_d).days)
 
-    for status, color in COLORS.items():
-        sub = df[df["Status"] == status]
-        if sub.empty:
-            continue
-        fig.add_trace(go.Scatter(
-            x=sub["Date_dt"],
-            y=sub["Tier"],
-            mode="markers",
-            name=status,
-            marker=dict(
-                size=11,
-                color=color,
-                symbol="square" if status == "Completed" else "circle",
-                line=dict(width=1, color="#0f1e36"),
-            ),
-            customdata=sub[["Hours", "Rule"]].values,
-            hovertemplate=(
-                "<b>%{y}</b><br>"
-                "Date: %{x|%d.%m.%Y}<br>"
-                f"Status: {status}<br>"
-                "Workload: %{customdata[0]} hrs<br>"
-                "Rule: %{customdata[1]}<extra></extra>"
-            ),
-        ))
+    pts = []
+    for _, row in df.iterrows():
+        d = row["Date"]
+        pts.append({
+            "t": (d - min_d).days / total_days,
+            "d": d.strftime("%d.%m.%Y"),
+            "tier": row["Tier"],
+            "y": tier_y[row["Tier"]],
+            "status": row["Status"],
+            "hours": row["Hours"],
+            "rule": row["Rule"],
+            "color": COLORS[row["Status"]],
+        })
 
-    fig.add_vline(x=today_dt, line_width=2, line_dash="dash", line_color="#f87171")
-    fig.add_annotation(
-        x=today_dt,
-        y=1.06,
-        yref="paper",
-        text="TODAY",
-        showarrow=False,
-        font=dict(color="#f87171", size=11),
-    )
+    today_t = (today - min_d).days / total_days
+    data_json = json.dumps(pts)
+    start_lbl = min_d.strftime("%d.%m.%Y")
+    end_lbl = max_d.strftime("%d.%m.%Y")
 
-    fig.update_layout(
-        title=dict(text=f"Maintenance Timeline — {device_name}", font=dict(size=13, color="#e6f1ff")),
-        template="plotly_dark",
-        paper_bgcolor="#112240",
-        plot_bgcolor="#0f1e36",
-        font=dict(color="#e6f1ff", size=11),
-        height=265,
-        margin=dict(l=12, r=12, t=42, b=16),
-        legend=dict(orientation="h", y=1.02, yanchor="bottom", x=1, xanchor="right"),
-        yaxis=dict(categoryorder="array", categoryarray=["Check D", "Check C", "Check B", "Check A"]),
-    )
-    fig.update_xaxes(gridcolor="#1e3a5f", tickformat="%b %Y")
-    fig.update_yaxes(gridcolor="#1e3a5f")
-    return fig
+    return f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body {{ margin:0; padding:0; background:#112240; font-family:system-ui,sans-serif; color:#e6f1ff; overflow:hidden; }}
+  .bar {{ display:flex; justify-content:space-between; align-items:center; padding:8px 12px 0; font-size:12px; }}
+  button {{ background:#1e3a5f; color:#e6f1ff; border:1px solid #38bdf8; border-radius:6px; padding:3px 10px; cursor:pointer; font-size:11px; }}
+  button:hover {{ background:#2a558c; }}
+  svg {{ width:100%; height:225px; display:block; }}
+</style>
+</head>
+<body>
+<div class="bar">
+  <span><b>Animated Maintenance Timeline</b> — {device_name}</span>
+  <button id="replay">↻ Replay</button>
+</div>
+<svg id="tl" viewBox="0 0 680 225"></svg>
+<script>
+const pts = {data_json};
+const todayT = {today_t};
+const svg = document.getElementById("tl");
+const X = t => 68 + t * 586;
+
+let animId = null;
+function play() {{
+  if (animId) cancelAnimationFrame(animId);
+  const start = performance.now();
+  function draw(now) {{
+    const f = Math.min(1, (now - start) / 3200);
+    let html = "";
+
+    const labels = [["Check D", 55], ["Check C", 95], ["Check B", 135], ["Check A", 175]];
+    labels.forEach(([name, y]) => {{
+      html += `<line x1="68" y1="${{y}}" x2="654" y2="${{y}}" stroke="#1e3a5f" stroke-width="1"/>`;
+      html += `<text x="58" y="${{y + 4}}" text-anchor="end" fill="#a8c7fa" font-size="11" font-weight="600">${{name}}</text>`;
+    }});
+
+    if (todayT >= 0 && todayT <= 1) {{
+      const tx = X(todayT);
+      html += `<line x1="${{tx}}" y1="30" x2="${{tx}}" y2="195" stroke="#f87171" stroke-dasharray="4" stroke-width="1.6"/>`;
+      html += `<text x="${{tx}}" y="22" text-anchor="middle" fill="#f87171" font-size="10" font-weight="700">TODAY</text>`;
+    }}
+
+    const cx = X(f);
+    html += `<line x1="${{cx}}" y1="30" x2="${{cx}}" y2="195" stroke="#fbbf24" stroke-width="1.5" opacity="0.7"/>`;
+
+    pts.forEach(p => {{
+      if (p.t <= f) {{
+        const px = X(p.t);
+        if (p.status === "Completed") {{
+          html += `<rect x="${{px - 4.5}}" y="${{p.y - 4.5}}" width="9" height="9" fill="${{p.color}}" stroke="#0f1e36" stroke-width="1"><title>${{p.tier}} | ${{p.d}} | ${{p.status}} | ${{p.hours}}h | ${{p.rule}}</title></rect>`;
+        }} else {{
+          html += `<circle cx="${{px}}" cy="${{p.y}}" r="5" fill="${{p.color}}" stroke="#0f1e36" stroke-width="1"><title>${{p.tier}} | ${{p.d}} | ${{p.status}} | ${{p.hours}}h | ${{p.rule}}</title></circle>`;
+        }}
+      }}
+    }});
+
+    html += `<text x="68" y="212" text-anchor="start" fill="#a8c7fa" font-size="10">{start_lbl}</text>`;
+    html += `<text x="654" y="212" text-anchor="end" fill="#a8c7fa" font-size="10">{end_lbl}</text>`;
+
+    svg.innerHTML = html;
+    if (f < 1) animId = requestAnimationFrame(draw);
+  }}
+  animId = requestAnimationFrame(draw);
+}}
+
+document.getElementById("replay").onclick = play;
+play();
+</script>
+</body>
+</html>"""
 
 
 def monthly_bar_figure(df_year, selected_year, device_name):
@@ -379,7 +424,7 @@ with left:
 
 if None in (device, last, daily, total, failures):
     info_box(
-        "Fill in all fields on the left and press Enter to view Check A / B / C / D dates, timeline, and monthly technician workload.",
+        "Fill in all fields on the left and press Enter to view Check A / B / C / D dates, animated timeline, CR simulation, and monthly technician workload.",
         border_color="#38bdf8",
         target_col=right,
     )
@@ -433,10 +478,10 @@ with right:
         with col:
             tier_summary_card(tier, desc, l_dt, n_dt, cyc, w_hrs, today)
 
-    # 2. FULL DEVICE TIMELINE
-    st.plotly_chart(timeline_figure(events_all, today, device), use_container_width=True, key="timeline_chart")
+    # 2. ANIMATED DEVICE TIMELINE
+    components.html(animated_timeline_html(events_all, today, device), height=265)
 
-    # 3. CR SIMULATION (Animated)
+    # 3. CR SIMULATION (Animated - Check B)
     sim = simulate(events_b, daily, eta, beta, today) if eta else None
     st.markdown("#### Component Reliability (CR) simulation — Check B")
     if sim is not None:
