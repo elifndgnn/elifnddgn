@@ -7,6 +7,7 @@ import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
+# (OEM Check B interval in days, Check B man-hours)
 DEVICES = {
     "Siemens SOMATOM go.Top (CT)": (180, 8),
     "GE SIGNA Explorer (MRI)": (90, 6),
@@ -22,64 +23,165 @@ COLORS = {
     "Planned": "#4ade80",
 }
 
+TIER_COLORS = {
+    "Check A": "#a78bfa",
+    "Check B": "#38bdf8",
+    "Check C": "#fbbf24",
+    "Check D": "#f472b6",
+}
+
 MIN_CYCLE = 7
-HORIZON = 730  # 2 years past & 2 years future
+HORIZON_PAST = 730    # 2 years past
+HORIZON_FUTURE = 730  # 2 years future
 
 
 def reliability(hours, eta, beta):
     return math.exp(-((hours / eta) ** beta))
 
 
-def build_events(last, oem_cycle, future_cycle, today, man_hours):
+def build_tier_events(tier_name, last_date, past_cycle, future_cycle, today, hours, past_rule, future_rule):
     events = []
-    start_limit = today - timedelta(days=HORIZON)
-    end_limit = today + timedelta(days=HORIZON)
+    start_limit = today - timedelta(days=HORIZON_PAST)
+    end_limit = today + timedelta(days=HORIZON_FUTURE)
 
-    # 1. CHECK B — Past 2 years (Always completed on time per OEM calendar)
-    events.append((last, "Check B (PM)", "Completed", man_hours, "OEM calendar"))
-    d = last - timedelta(days=oem_cycle)
+    # Past (including last_date as Completed)
+    events.append((last_date, tier_name, "Completed", hours, past_rule))
+    d = last_date - timedelta(days=past_cycle)
     while d >= start_limit:
-        events.insert(0, (d, "Check B (PM)", "Completed", man_hours, "OEM calendar"))
-        d -= timedelta(days=oem_cycle)
+        events.insert(0, (d, tier_name, "Completed", hours, past_rule))
+        d -= timedelta(days=past_cycle)
 
-    # 2. CHECK B — Future 2 years (Overdue if < today, Planned if >= today; R=0.90 if selected)
-    rule_label = "R=0.90 target" if future_cycle < oem_cycle else "OEM calendar"
-    due = last + timedelta(days=future_cycle)
+    # Future (Overdue if < today, Planned if >= today)
+    due = last_date + timedelta(days=future_cycle)
     while due <= end_limit:
         status = "Overdue" if due < today else "Planned"
-        events.append((due, "Check B (PM)", status, man_hours, rule_label))
+        events.append((due, tier_name, status, hours, future_rule))
         due += timedelta(days=future_cycle)
 
-    # 3. CHECK A — Monthly (30-day Routine / QA & Phantom Test)
-    a_past = last - timedelta(days=30)
-    while a_past >= start_limit:
-        events.append((a_past, "Check A (Monthly QA)", "Completed", 1.0, "30-day routine"))
-        a_past -= timedelta(days=30)
-    a_due = last + timedelta(days=30)
-    while a_due <= end_limit:
-        status = "Overdue" if a_due < today else "Planned"
-        events.append((a_due, "Check A (Monthly QA)", status, 1.0, "30-day routine"))
-        a_due += timedelta(days=30)
+    return events
 
-    # 4. CHECK C — Annual (365-day Full System Calibration)
-    c_past = last - timedelta(days=365)
-    while c_past >= start_limit:
-        events.append((c_past, "Check C (12M Full)", "Completed", man_hours * 1.5, "Annual calibration"))
-        c_past -= timedelta(days=365)
-    c_due = last + timedelta(days=365)
-    while c_due <= end_limit:
-        status = "Overdue" if c_due < today else "Planned"
-        events.append((c_due, "Check C (12M Full)", status, man_hours * 1.5, "Annual calibration"))
-        c_due += timedelta(days=365)
 
-    df = pd.DataFrame(events, columns=["Date", "Tier", "Status", "Hours", "Rule"])
-    df = df.sort_values("Date").reset_index(drop=True)
+def build_all_events(last_b, oem_b, future_b, today, man_hours):
+    rule_b_future = "R=0.90 target" if future_b < oem_b else "OEM calendar"
+    all_rows = []
+
+    # Check A: Routine / Monthly QA (30 days)
+    all_rows.extend(build_tier_events(
+        "Check A", last_b, 30, 30, today, 1.0, "30-day routine", "30-day routine"
+    ))
+    # Check B: Standard PM (OEM in past, OEM or R=0.90 in future)
+    all_rows.extend(build_tier_events(
+        "Check B", last_b, oem_b, future_b, today, float(man_hours), "OEM calendar", rule_b_future
+    ))
+    # Check C: Annual Full Calibration (365 days)
+    all_rows.extend(build_tier_events(
+        "Check C", last_b, 365, 365, today, round(man_hours * 1.5, 1), "Annual (12M)", "Annual (12M)"
+    ))
+    # Check D: Major Overhaul (6 years = 2190 days)
+    last_d = last_b
+    next_d = last_d + timedelta(days=2190)
+    all_rows.append((last_d, "Check D", "Completed", round(man_hours * 5.0, 1), "Major overhaul (6Y)"))
+    all_rows.append((next_d, "Check D", "Overdue" if next_d < today else "Planned", round(man_hours * 5.0, 1), "Major overhaul (6Y)"))
+
+    df = pd.DataFrame(all_rows, columns=["Date", "Tier", "Status", "Hours", "Rule"])
+    df = df.sort_values(["Date", "Tier"]).reset_index(drop=True)
     return df
+
+
+def tier_summary_card(tier, desc, last_dt, next_dt, cycle_days, today):
+    diff = (next_dt - today).days
+    if diff < 0:
+        badge_txt = f"OVERDUE ({-diff} days)"
+        badge_color = "#f87171"
+    elif diff <= 15:
+        badge_txt = f"CRITICAL ({diff} days left)"
+        badge_color = "#fbbf24"
+    else:
+        badge_txt = f"PLANNED ({diff} days left)"
+        badge_color = "#4ade80"
+
+    border_col = TIER_COLORS.get(tier, "#38bdf8")
+    html = (
+        f'<div style="background:#152b4f;border:1px solid #2a558c;border-top:4px solid {border_col};'
+        f'border-radius:8px;padding:10px 12px;margin-bottom:8px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+        f'<span style="color:{border_col};font-size:0.95rem;font-weight:700;">{tier}</span>'
+        f'<span style="color:#a8c7fa;font-size:0.72rem;">Every {cycle_days}d</span>'
+        f'</div>'
+        f'<div style="color:#94a3b8;font-size:0.72rem;margin-bottom:6px;">{desc}</div>'
+        f'<div style="color:#e6f1ff;font-size:0.8rem;"><b>Last:</b> {last_dt.strftime("%d.%m.%Y")}</div>'
+        f'<div style="color:#ffffff;font-size:0.85rem;margin-top:2px;"><b>Next:</b> {next_dt.strftime("%d.%m.%Y")}</div>'
+        f'<div style="display:inline-block;margin-top:6px;padding:2px 7px;border-radius:5px;'
+        f'background:#0f1e36;color:{badge_color};font-size:0.72rem;font-weight:700;">{badge_txt}</div>'
+        f'</div>'
+    )
+    st.markdown(html, unsafe_allow_html=True)
+
+
+def timeline_figure(df, today, device_name):
+    fig = go.Figure()
+    today_dt = pd.to_datetime(today)
+
+    # Filter out Check D far beyond 2029 from main zoomed view if needed, or keep all
+    for status, color in COLORS.items():
+        sub = df[df["Status"] == status]
+        if sub.empty:
+            continue
+        fig.add_trace(go.Scatter(
+            x=pd.to_datetime(sub["Date"]),
+            y=sub["Tier"],
+            mode="markers",
+            name=status,
+            marker=dict(
+                size=11,
+                color=color,
+                symbol="circle" if status == "Planned" else ("diamond" if status == "Overdue" else "square"),
+                line=dict(width=1, color="#0f1e36"),
+            ),
+            customdata=sub[["Hours", "Rule"]].values,
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Date: %{x|%d.%m.%Y}<br>"
+                f"Status: {status}<br>"
+                "Workload: %{customdata[0]} hrs<br>"
+                "Rule: %{customdata[1]}<extra></extra>"
+            ),
+        ))
+
+    fig.add_vline(
+        x=today_dt,
+        line_width=2,
+        line_dash="dash",
+        line_color="#f87171",
+    )
+    fig.add_annotation(
+        x=today_dt,
+        y=1.06,
+        yref="paper",
+        text="TODAY",
+        showarrow=False,
+        font=dict(color="#f87171", size=11),
+    )
+
+    fig.update_layout(
+        title=dict(text=f"Maintenance Timeline — {device_name}", font=dict(size=13, color="#e6f1ff")),
+        template="plotly_dark",
+        paper_bgcolor="#112240",
+        plot_bgcolor="#0f1e36",
+        font=dict(color="#e6f1ff", size=11),
+        height=270,
+        margin=dict(l=12, r=12, t=42, b=16),
+        legend=dict(orientation="h", y=1.02, yanchor="bottom", x=1, xanchor="right"),
+        yaxis=dict(categoryorder="array", categoryarray=["Check D", "Check C", "Check B", "Check A"]),
+    )
+    fig.update_xaxes(gridcolor="#1e3a5f", tickformat="%b %Y")
+    fig.update_yaxes(gridcolor="#1e3a5f")
+    return fig
 
 
 def simulate(events_b, daily_hours, eta, beta, today):
     resets = set(events_b.loc[events_b["Status"] != "Overdue", "Date"])
-    day, end = events_b["Date"].iloc[0], today + timedelta(days=HORIZON)
+    day, end = events_b["Date"].iloc[0], today + timedelta(days=HORIZON_FUTURE)
     age, rows = 0.0, []
     while day <= end:
         age = 0.0 if day in resets else age + daily_hours
@@ -104,11 +206,11 @@ def animated_line_html(sim_df, target, today):
 <meta charset="utf-8">
 <style>
   body {{ margin:0; padding:0; background:#112240; font-family:system-ui,sans-serif; color:#e6f1ff; overflow:hidden; }}
-  svg {{ width:100%; height:210px; display:block; }}
+  svg {{ width:100%; height:200px; display:block; }}
 </style>
 </head>
 <body>
-<svg id="chart" viewBox="0 0 640 210"></svg>
+<svg id="chart" viewBox="0 0 640 200"></svg>
 <script>
 const pts = {data_json};
 const target = {target};
@@ -117,7 +219,7 @@ const todayIdx = pts.findIndex(p => p.d >= todayStr);
 const svg = document.getElementById("chart");
 
 const X = i => 42 + (i / Math.max(1, pts.length - 1)) * 580;
-const Y = v => 180 - (v / 110) * 155;
+const Y = v => 172 - (v / 110) * 148;
 const txt = (x, y, s, a="middle", c="#a8c7fa") => `<text x="${{x}}" y="${{y}}" text-anchor="${{a}}" fill="${{c}}" font-size="10">${{s}}</text>`;
 
 const start = performance.now();
@@ -140,15 +242,15 @@ function draw(now) {{
   }});
   html += `<line x1="42" y1="${{Y(target)}}" x2="622" y2="${{Y(target)}}" stroke="#fbbf24" stroke-dasharray="4" stroke-width="1.2"/>`;
   if (todayIdx >= 0) {{
-    html += `<line x1="${{X(todayIdx)}}" y1="20" x2="${{X(todayIdx)}}" y2="180" stroke="#f87171" stroke-dasharray="4" stroke-width="1.4"/>`;
-    html += txt(X(todayIdx), 14, "TODAY", "middle", "#f87171");
+    html += `<line x1="${{X(todayIdx)}}" y1="18" x2="${{X(todayIdx)}}" y2="172" stroke="#f87171" stroke-dasharray="4" stroke-width="1.4"/>`;
+    html += txt(X(todayIdx), 12, "TODAY", "middle", "#f87171");
   }}
   if (pastPts) html += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${{pastPts}}"/>`;
   if (futPts) html += `<polyline fill="none" stroke="#4ade80" stroke-width="2" stroke-dasharray="5,3" points="${{futPts}}"/>`;
   html += `<circle cx="${{lx}}" cy="${{ly}}" r="4" fill="#fbbf24"/>`;
   html += txt(Math.min(lx, 595), ly - 8, last.v.toFixed(1) + "%", "middle", "#fbbf24");
-  html += txt(42, 198, "{start_lbl}", "start", "#a8c7fa");
-  html += txt(622, 198, "{end_lbl}", "end", "#a8c7fa");
+  html += txt(42, 190, "{start_lbl}", "start", "#a8c7fa");
+  html += txt(622, 190, "{end_lbl}", "end", "#a8c7fa");
 
   svg.innerHTML = html;
   if (f < 1) requestAnimationFrame(draw);
@@ -227,12 +329,12 @@ components.html(
 
 st.title("Imaging Devices Maintenance Tracking System")
 today = date.today()
-left, right = st.columns([1.05, 1.35], gap="large")
+left, right = st.columns([1.0, 1.45], gap="large")
 
 with left:
     st.subheader("Device and operational inputs")
     device = st.selectbox("Device", list(DEVICES), index=None, placeholder="Select a device")
-    last = st.date_input("Last maintenance date", value=None, max_value=today, format="DD.MM.YYYY")
+    last = st.date_input("Last maintenance date (Check B reference)", value=None, max_value=today, format="DD.MM.YYYY")
     c_in1, c_in2 = st.columns(2)
     with c_in1:
         daily = st.number_input("Daily operating hours", 0.1, 24.0, value=None, step=0.5, placeholder="Enter hours")
@@ -241,11 +343,11 @@ with left:
         total = st.number_input("Total operating hours", 1.0, value=None, step=100.0, placeholder="Enter hours")
         beta = st.number_input("Weibull β", 0.5, 5.0, 1.0, 0.1)
     target = st.slider("Target reliability (%)", 50, 99, 90)
-    shorten_interval = st.checkbox("Shorten future interval to meet the reliability target (R=0.90)")
+    shorten_interval = st.checkbox("Shorten Check B future interval to meet target reliability (R=0.90)")
 
 if None in (device, last, daily, total, failures):
     info_box(
-        "Fill in all fields on the left and press Enter to run the simulation.",
+        "Fill in all fields on the left and press Enter to view Check A / B / C / D dates and the maintenance timeline.",
         border_color="#38bdf8",
         target_col=right,
     )
@@ -263,73 +365,78 @@ if failures > 0:
     predictive = math.floor(limit_hours / daily)
     if predictive < oem_interval:
         if shorten_interval:
-            future_cycle, rule = max(MIN_CYCLE, predictive), "R=0.90 target"
+            future_cycle, rule = max(MIN_CYCLE, predictive), f"R={target}% target"
         else:
             advice = (
-                f"Recommendation: reaching {target}% reliability needs Check B maintenance every "
-                f"{predictive} days or less. Past 2 years are shown as completed per OEM calendar ({oem_interval} days); "
-                f"check the box on the left to apply R={target}% to the future 2-year schedule."
+                f"Recommendation: reaching {target}% reliability needs Check B every "
+                f"{predictive} days or less. Check the box on the left to apply this to the future timeline."
             )
 
-events_all = build_events(last, oem_interval, future_cycle, today, man_hours)
+events_all = build_all_events(last, oem_interval, future_cycle, today, man_hours)
 events_all["Quarter"] = pd.PeriodIndex(pd.to_datetime(events_all["Date"]), freq="Q").astype(str)
-events_b = events_all[events_all["Tier"] == "Check B (PM)"].copy().reset_index(drop=True)
-
-next_date = last + timedelta(days=future_cycle)
-remaining = (next_date - today).days
+events_b = events_all[events_all["Tier"] == "Check B"].copy().reset_index(drop=True)
 
 with left:
     a, b = st.columns(2)
     with a:
         metric_card("MTBF (hours)", f"{mtbf:,.0f}" if mtbf else "Insufficient data")
         metric_card("Failure Rate (FRn)", f"{fr_n:.6f} /hr" if fr_n is not None else "0.000000 /hr")
-        metric_card("Active Check B Interval", f"{future_cycle} days", rule, "#a8c7fa")
+        metric_card("Check B Interval", f"{future_cycle} days", rule, "#a8c7fa")
     with b:
         metric_card(
-            "Component Reliability (30-Day CR)",
+            "30-Day Reliability (CR)",
             f"{100 * reliability(30 * daily, eta, beta):.1f}%" if eta else "Insufficient data",
         )
         metric_card("Check B Workload", f"{man_hours} Man-Hours")
-        rem_color = "#f87171" if remaining < 0 else "#4ade80"
-        metric_card("Next Check B Maintenance", next_date.strftime("%d.%m.%Y"), f"{remaining} days", rem_color)
+        metric_card("OEM Reference Cycle", f"{oem_interval} days", "Fixed schedule", "#a8c7fa")
 
 with right:
     if advice:
         info_box(advice, border_color="#fbbf24")
-    if remaining < 0:
-        info_box(f"Check B maintenance is {-remaining} days overdue.", border_color="#f87171")
-    if failures > 0 and shorten_interval and predictive < MIN_CYCLE:
-        info_box(
-            f"Target reliability cannot be met with the {MIN_CYCLE}-day minimum interval.",
-            border_color="#fbbf24",
-        )
 
+    # 1. CHECK A / B / C / D SUMMARY CARDS (Last & Next dates clearly shown)
+    st.markdown("#### Last & Next Maintenance Summary (Check A / B / C / D)")
+    t1, t2, t3, t4 = st.columns(4)
+    with t1:
+        tier_summary_card("Check A", "Monthly QA / Phantom", last, last + timedelta(days=30), 30, today)
+    with t2:
+        tier_summary_card("Check B", f"PM ({rule})", last, last + timedelta(days=future_cycle), future_cycle, today)
+    with t3:
+        tier_summary_card("Check C", "Annual Calibration", last, last + timedelta(days=365), 365, today)
+    with t4:
+        tier_summary_card("Check D", "Major Overhaul (6Y)", last, last + timedelta(days=2190), 2190, today)
+
+    # 2. FULL DEVICE TIMELINE (All Checks A/B/C/D on one timeline)
+    st.plotly_chart(timeline_figure(events_all, today, device), use_container_width=True, key="timeline_chart")
+
+    # 3. CR SIMULATION (Animated)
     sim = simulate(events_b, daily, eta, beta, today) if eta else None
-    st.markdown("#### Component Reliability (CR) simulation — Past 2 Years (OEM) & Future 2 Years")
+    st.markdown("#### Component Reliability (CR) simulation — Check B")
     if sim is not None:
-        components.html(animated_line_html(sim, target, today), height=220)
+        components.html(animated_line_html(sim, target, today), height=205)
     else:
         info_box(
             "Reliability cannot be estimated without failure records. The plan follows the OEM calendar.",
             border_color="#38bdf8",
         )
 
-    st.markdown("#### Quarterly technician workload (Check B)")
-    st.plotly_chart(bar_figure(events_b), use_container_width=True, key="bar_chart")
+    # 4. WORKLOAD BAR CHART
+    st.markdown("#### Quarterly technician workload (All Tiers)")
+    st.plotly_chart(bar_figure(events_all), use_container_width=True, key="bar_chart")
 
-    st.markdown("#### 4-Year Maintenance Schedule (Check A / B / C)")
-    tier_filter = st.multiselect(
-        "Filter maintenance tiers",
-        ["Check A (Monthly QA)", "Check B (PM)", "Check C (12M Full)"],
-        default=["Check B (PM)", "Check C (12M Full)"],
+    # 5. FILTERABLE SCHEDULE TABLE
+    st.markdown("#### Detailed Maintenance Schedule (A / B / C / D)")
+    selected_tiers = st.multiselect(
+        "Filter tiers",
+        ["Check A", "Check B", "Check C", "Check D"],
+        default=["Check A", "Check B", "Check C", "Check D"],
     )
-    filtered = events_all[events_all["Tier"].isin(tier_filter)].copy()
-    table = filtered[["Date", "Tier", "Status", "Hours", "Rule"]].copy()
+    table = events_all[events_all["Tier"].isin(selected_tiers)][["Date", "Tier", "Status", "Hours", "Rule"]].copy()
     table["Date"] = pd.to_datetime(table["Date"]).dt.strftime("%d.%m.%Y")
-    st.dataframe(table, hide_index=True, use_container_width=True, height=220)
+    st.dataframe(table, hide_index=True, use_container_width=True, height=200)
     st.download_button(
-        "Download full A/B/C schedule as CSV",
+        "Download full A/B/C/D schedule as CSV",
         events_all.assign(Date=pd.to_datetime(events_all["Date"]).dt.strftime("%d.%m.%Y")).to_csv(index=False).encode("utf-8-sig"),
-        "maintenance_schedule_4yr_ABC.csv",
+        "maintenance_schedule_ABCD.csv",
         "text/csv",
     )
